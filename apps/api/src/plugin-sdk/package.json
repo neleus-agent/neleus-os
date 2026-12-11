@@ -1,0 +1,9 @@
+{
+  "name": "@neleus/plugin-sdk",
+  "version": "1.4.0",
+  "private": true,
+  "license": "LicenseRef-PolyForm-Internal-Use-1.0.0",
+  "description": "The one surface a Neleus module or add-on uses to reach the core API. Resolved through the link the extension loader keeps in each extension (api/node_modules/@neleus/plugin-sdk).",
+  "main": "index.ts",
+  "types": "index.ts"
+}

@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Omnitrex
+// SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+// Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "lib": ["ES2022"],
+    "outDir": "./dist",
+    "rootDir": "../..",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "moduleResolution": "node",
+    "paths": { "@neleus/plugin-sdk": ["./src/plugin-sdk/index.ts"], "@neleus/plugin-sdk/testing": ["./src/plugin-sdk/testing.ts"], "*": ["./node_modules/*", "./node_modules/@types/*"] },
+    "ignoreDeprecations": "6.0"
+  },
+  "include": ["src/**/*", "../../*/*/api/**/*"],
+  "exclude": ["node_modules", "dist", "../../*/*/api/prisma", "../../*/*/api/scripts", "../../*/node_modules"]
+}

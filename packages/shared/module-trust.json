@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "about": "The public keys this core trusts (packages/shared/module-verify.cjs). release: signs module packages; feed: signs content feeds (the same key family, its own key id); licence: signs licence tokens. Each key is { kid, x } with x the raw Ed25519 public key, base64url. Empty until the publisher's key ceremony; no private key ever lives in a checkout. It names no module code: the core's own allow-list (module-verify.cjs BUILT_IN_CODES) decides, and any other code needs a signed package.",
+  "release": [],
+  "feed": [],
+  "licence": [],
+  "floors": {},
+  "revoked": []
+}

@@ -1,0 +1,4 @@
+{
+  "$description": "GENERATED from the design tokens — do not edit by hand. The brand values the Electron MAIN process needs, which cannot read CSS vars.",
+  "windowBackground": "#0e0f12"
+}

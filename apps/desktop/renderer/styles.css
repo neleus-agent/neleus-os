@@ -1,0 +1,902 @@
+/**
+ * Copyright (c) 2026 Omnitrex
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+ * Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+ */
+/* :root token vars (--bg, --fg, --accent, --danger, --font, …) are defined by the generated
+   design-system stylesheet tokens.renderer.css, linked before this file in index.html. */
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 14px/1.5 var(--font); overflow: hidden; }
+/* The accent is a mark, never text: it draws the focus ring, the primary action, a selection edge and
+   the brand dots. Text that sits on an accent fill takes --accent-contrast. A status is never accent:
+   it takes --ok, --warn, --danger, --info or --work. */
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+::selection { background: var(--accent); color: var(--accent-contrast); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+/* the native file button, drawn as the quiet button of this shell */
+input[type="file"]::file-selector-button { font: inherit; font-size: 12px; margin-right: 10px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--border-control); background: var(--bg-hover); color: var(--fg); cursor: pointer; }
+h1, h2, h3 { font-family: var(--font-display); color: var(--text-brand); }
+.muted { color: var(--muted); font-weight: 400; }
+code { font-family: var(--mono); background: var(--bg-3); padding: 1px 5px; border-radius: 4px; }
+
+/* grid-template-columns is pinned to 100% on purpose: an implicit `auto` track lets a wide flex row
+   (the top bar) push past the viewport instead of forcing its children to shrink — which sends the
+   — □ ✕ controls off-screen. */
+/* rows: top bar · the conditional second bar · the shared chat bar · workbench
+   (each `auto` row collapses to 0 when its bar is [hidden]) */
+#app { display: grid; grid-template-rows: 42px auto auto 1fr; grid-template-columns: 100%; height: 100vh; min-height: 0; }
+/* Pin the shell rows explicitly (same failure mode as the #page-neleus rows below): #subnav[hidden]
+   is display:none, which removes it from auto-placement — unpinned, the workbench would slide UP into
+   the `auto` row and collapse to content height on every page WITHOUT a second bar (chat would lose
+   its message log). Pinned, the hidden bar's `auto` row is simply 0. */
+#app > #topbar { grid-row: 1; }
+#app > #subnav { grid-row: 2; }
+#app > #chatbar { grid-row: 3; }
+#app > #workbench { grid-row: 4; }
+
+/* ── custom top bar (frameless) — the whole bar is the OS drag region ──────────────────────────
+   This is BOTH the window chrome and the ONLY page navigation: the work menus + the 👤 icon.
+   Metrics (42px height, link padding/radius/colours) are in rem units. */
+#topbar { -webkit-app-region: drag; display: flex; align-items: center; gap: 0.25rem; height: 42px; min-width: 0; background: var(--bg-2); border-bottom: 1px solid var(--line); padding: 0 0 0 0.75rem; user-select: none; }
+#topbar button, #topbar .menu, #topbar select, #topbar .win-ctrls { -webkit-app-region: no-drag; }
+/* THE MARK, NOT THE WORD. The three-pillar icon inlined in index.html: the same geometry
+   apps/desktop/assets/neleus.ico is packed from, so the bar and the taskbar draw one mark.
+   It is two-colour. The pillars are `currentColor`, set HERE to the brand text colour; the three dots
+   carry .tb-brand-dot and take the accent.
+   Height, not width: the SVG's viewBox carries the ratio, so setting one dimension can never
+   stretch the mark. `width: auto` is stated rather than left to the UA — an <svg> with only a height
+   is sized by the intrinsic ratio, but only if nothing else claims the width, and flex is a context
+   where something might. */
+.tb-brand { flex: 0 0 auto; display: flex; align-items: center; margin-right: 0.4rem; color: var(--text-brand); }
+.tb-brand svg { display: block; height: 22px; width: auto; }
+.tb-brand-dot { stroke: var(--accent); }
+/* The shrink cascade, in order: the spacer collapses first, then the nav scrolls. Identity and the
+   window controls never shrink — an unreachable ✕ is not a styling nit. */
+.tb-spacer { flex: 1 1 0; min-width: 0; }
+
+/* the ≡ application menu — File/View/Help in one */
+.tb-appmenu { flex: 0 0 auto; }
+.tb-appmenu .menu-btn { font-size: 0.95rem; line-height: 1; padding: 0.3rem 0.5rem; margin-right: 0.5rem; }
+
+/* page navigation — the work menus (Chat · Principals · Domains · Insights · More).
+   Just the words, no ▾ glyphs: a menu header opens
+   its menu on click, nothing else. The inactive border is transparent rather than absent so the
+   active state's 1px border cannot shift the row's metrics. NO scroll box: `overflow-x: auto`
+   collapses `overflow-y: visible` to `auto` and traps every nested .menu-pop — the headers fit
+   the 1024px window floor with room to spare, so no scroller is needed. */
+.tb-nav { display: flex; align-items: center; gap: 0.25rem; flex: 0 1 auto; min-width: 0; }
+.tb-nav-items { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+/* ONE rule for all the headers — and it has to WIN. A menu header's `.tb-head` is also a `.menu-btn`, and
+   `.menu-btn` (below) is a single class too, declared LATER: equal specificity, later wins. Without
+   this rule the dropdown headers would take their font-size, padding, border and radius from `.menu-btn`
+   (12px / 4px 9px / 6px) while a bar-level `.nav-item` keeps these — the row would read at two sizes
+   with two paddings and two corner radii. The answer is
+   specificity that is real and states the relationship (`.tb-nav .tb-head` beats `.menu-btn`
+   because it is more specific, not because of where it sits in the file), never `!important`.
+   Font-size is the only type property set: `font: inherit` pulls family, weight and line-height
+   from #topbar, so all headers are identical by construction rather than by matching values.
+   Chat is a bar-level `.nav-item` (it has no menu, so it navigates on click), and it must stay
+   typographically identical to the `.menu-btn.tb-head` words beside it. It does, by construction:
+   Chat matches BOTH halves of this selector list and the others match `.tb-nav .tb-head`, so all
+   take one declaration. `.tb-nav .nav-item` also matches menu-pop rows, which take their
+   border box and resting colour from here. */
+.tb-nav .nav-item, .tb-nav .tb-head {
+  padding: 0.3rem 0.55rem; border-radius: 4px; border: 1px solid transparent;
+  background: none; color: var(--muted); font: inherit;
+  /* 0.7875rem = 12.6px — exactly one pixel under 13.6px (0.85rem). The odd-looking value is the
+     honest one: the size is meant in pixels and the bar is specified in rem against a 16px root,
+     so 0.8rem (12.8px) would be 0.8px smaller, not 1px. It stays ONE declaration for all the
+     headers — see above — so the row cannot read at two sizes. */
+  font-size: 0.7875rem;
+  cursor: pointer; white-space: nowrap;
+}
+/* The three header states, ordered by specificity so the cascade cannot be re-broken by moving a
+   block. Hover tints the WORD and nothing else — a background on hover is the look of a control
+   that has been committed to, and hovering commits to nothing. `.menu-btn:hover` (below) does paint
+   one for the icon buttons, so it is neutralised here for headers only. */
+#topnav .tb-head:hover { color: var(--muted); background: none; }
+/* …and, as in a native menubar, the tint only applies while NOTHING is open: once a menu is open,
+   hovering a sibling swaps straight to it (hoverSwap, app.js), so that header is about to be the
+   open one — tinting it first would flash a state it passes through. (VSCodium spells this
+   `.menubar:not(:focus-within) > .menubar-menu-button:hover`; ours keys on the .open class our own
+   JS already maintains.) The gate is #topbar, not #topnav, because hoverSwap treats all the menus
+   as one bar, the ≡ menu included. */
+#topbar:not(:has(.menu.open)) .tb-head:hover { color: var(--fg); }
+/* open — the one committed look in this row */
+#topnav .menu.open > .tb-head { color: var(--fg); background: var(--bg-3); }
+/* `position: relative` — the dropdown/active chrome above relies on it. */
+.tb-nav .nav-item { position: relative; }
+/* HEADER LIGHTING — the bar must never look like nothing is selected. There are TWO kinds of
+   header and both must light:
+     (a) a MENU header, lit by a `.nav-item.active` anywhere in its pop — including a nested
+         `.submenu-pop`, which is how ≡ lights on Settings ▸ Organisation.
+     (b) a BAR-LEVEL nav-item that IS the destination — Chat and the 👤 icon.
+         These have no pop to be lit by.
+   Specificity is load-bearing, not decoration: both rules must outrank
+   `#topbar:not(:has(.menu.open)) .tb-head:hover` (1,4,0) so the page you are ON keeps its chrome
+   while you hover it. (a) is (1,5,0) by way of the `:has()` argument; (b) reaches (2,2,0) by naming
+   #topnav — two ids beat one, whatever the class count. The 👤 rule below does the same job for
+   the icon, which lives in .tb-right and so cannot use #topnav. */
+#topbar .menu:has(.menu-pop .nav-item.active) > .menu-btn { color: var(--fg); background: var(--bg-3); border-color: var(--line); }
+#topnav .tb-nav-items > .nav-item.active { color: var(--fg); background: var(--bg-3); border-color: var(--line); }
+/* dropdown menu items are ordinary nav-items, laid out as menu rows */
+#topbar .menu-pop .nav-item { display: block; width: 100%; text-align: left; border-color: transparent; font-size: 13px; padding: 6px 10px; border-radius: 6px; }
+#topbar .menu-pop .nav-item:hover { background: var(--bg-hover); color: var(--text-brand); }
+#topbar .menu-pop .nav-item.active { background: var(--bg-3); color: var(--fg); border-color: var(--line); }
+/* an armed toggle keeps its lit state as a menu row (the same accent edge as .tb-btn.on) */
+.menu-pop button.on { color: var(--text-brand); box-shadow: inset 2px 0 0 var(--accent); }
+
+/* ── nested submenus — ONE pattern, used by ≡ ▸ Reload / View / Settings ──────────────────────────
+   A `.submenu` is a positioned row inside a pop: its `.sub-parent` is the row you see, and its
+   `.menu-pop.submenu-pop` is the level that opens to the RIGHT of it. `.menu.open > .menu-pop` (below)
+   is a CHILD selector precisely so opening a menu does not also reveal every submenu inside it —
+   a submenu shows only on its own `.open`.
+   Off-screen is prevented by construction, not by measurement: ≡ is the leftmost control in the bar,
+   so at the 1024px window floor a submenu's right edge lands near x=420. */
+.submenu { position: relative; }
+/* .sub-parent has to beat `.menu-pop button` (0,1,1) for display+layout, hence the two-class selector */
+.menu-pop .sub-parent { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.menu-pop .sub-parent .sub-caret { color: inherit; opacity: .65; font-size: 12px; line-height: 1; }
+/* (An open parent stays lit while the pointer is inside its submenu — the row and the level it
+   opened must read as one thing. That state is NOT declared here: it joins `.menu-pop button:hover`
+   below, so the hover look of a menu row is declared once.) */
+.submenu > .submenu-pop { display: none; top: -5px; left: 100%; margin-left: 3px; }
+.submenu.open > .submenu-pop { display: block; }
+
+/* 👤 your account — the person icon (inlined Lucide `user`). NOT a menu: a
+   single click-through to the Your account page. It takes the `.menu-btn` icon-button
+   metrics rather than the `.tb-head` word metrics, because it sits with the icons, and it keeps the
+   icon buttons' hover background (the headers' hover-tint neutraliser is for words only). */
+.tb-user-btn { display: flex; align-items: center; padding: 0.3rem 0.45rem; border: 1px solid transparent;
+  border-radius: 6px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.tb-user-btn svg { display: block; }
+.tb-user-btn:hover { background: var(--bg-3); color: var(--fg); }
+/* two classes, so it outranks the single-class :hover above and the lit page keeps its chrome */
+.tb-user-btn.active { color: var(--fg); background: var(--bg-3); border-color: var(--line); }
+
+.menu { position: relative; display: flex; align-items: center; }
+.menu-btn { background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px; padding: 4px 9px; border-radius: 6px; cursor: pointer; }
+.menu-btn:hover, .menu.open .menu-btn { background: var(--bg-3); color: var(--fg); }
+.menu-pop { display: none; position: absolute; top: 100%; left: 0; min-width: 188px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px; z-index: 200; box-shadow: 0 12px 30px rgba(0,0,0,.42); }
+/* CHILD selector, deliberately: a `.submenu-pop` is also a `.menu-pop`, and a descendant selector
+   here would open every submenu the moment its owning menu opened. */
+.menu.open > .menu-pop { display: block; }
+.menu-pop button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--fg); font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+/* …and the open submenu parent takes the same look, from the same declaration (see the submenu
+   block above): the row and the level it opened must read as one thing. */
+.menu-pop button:hover,
+.menu-pop .submenu.open > .sub-parent { background: var(--bg-hover); color: var(--text-brand); }
+.menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
+
+/* (#who and #logout live on the Your account page,
+   styled by that page's own .gl-text / .btn-sm vocabulary. No top-bar rules are owed to them.) */
+
+.tb-btn { background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px; padding: 5px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.tb-btn:hover { background: var(--bg-3); color: var(--fg); }
+.tb-btn.on { color: var(--text-brand); box-shadow: inset 0 -2px 0 var(--accent); }
+.tb-btn.build-btn.armed { color: var(--warn); font-weight: 600; }
+.tb-btn.warn { color: var(--warn); }
+.tb-right { display: flex; align-items: center; gap: 8px; margin-left: auto; align-self: stretch; flex: 0 0 auto; }
+.win-ctrls { display: flex; align-items: stretch; align-self: stretch; }
+/* Flex-centred rather than text-centred: there is no text in these buttons, so there is no
+   baseline to be at the mercy of. See the comment in index.html for what — □ ✕ as characters cost. */
+.win-ctrl { background: none; border: 0; color: var(--muted); width: 44px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+/* One 10x10 box for all three marks. Geometry on the half-pixel so a 1px stroke lands on a device
+   pixel instead of straddling two and rendering as a 2px smudge. currentColor follows the
+   .win-ctrl colour and both :hover rules. */
+.win-glyph { width: 10px; height: 10px; display: block; fill: none; stroke: currentColor; stroke-width: 1; }
+#win-max[data-state="maximize"] .wg-restore,
+#win-max[data-state="restore"] .wg-maximize { display: none; }
+.win-ctrl:hover { background: var(--bg-3); color: var(--fg); }
+.win-ctrl.close:hover { background: var(--danger); color: var(--accent-contrast); }
+
+/* ── the conditional second bar ──────────────────────────────────────────────────────────────
+   32px against the top bar's 42: subordinate on sight, so it reads as "inside this page" rather
+   than as a second navigation of equal weight. The explicit [hidden] rules matter — `display: flex`
+   below would otherwise beat the hidden attribute and leave an empty strip on every page. */
+/* `gap` is deliberately ABSENT here (it is on #subnav-scroll with the items it spaces). This
+   row has three children — the pinned left rail, the scrolling run and the chevron pair — and
+   app.js measures the pair's `offsetWidth` to decide whether the row would still overflow without
+   it; a flex gap is width that belongs to neither box and would make that measurement lie by 4px.
+   The separation you see between them is each end box's own padding + border, which offsetWidth
+   does include. (The rail needs no such correction: it is present or absent for reasons that have
+   nothing to do with whether the row overflows, so it is simply part of #subnav-scroll's width.) */
+#subnav { display: flex; align-items: center; height: 32px; min-width: 0; padding: 0 0.75rem; background: var(--bg); border-bottom: 1px solid var(--line); user-select: none; }
+#subnav[hidden] { display: none; }
+/* The scroll box. `overflow-x: auto` is here, not on #subnav, so that the
+   chevrons, which are #subnav's other child, stay pinned to the bar's right edge instead of
+   scrolling away with the chips they move. `min-width: 0` is what actually lets it shrink — a flex
+   item's default `min-width: auto` would let the chip run push the pair off the bar instead of
+   overflowing, which is the same failure the #app grid comment at the top of this file describes.
+   `height: 100%` so the (hidden) scrollbar gutter cannot shift the row's vertical centring. */
+#subnav-scroll { display: flex; align-items: center; gap: 0.25rem; flex: 1 1 auto; min-width: 0; height: 100%; overflow-x: auto; scrollbar-width: none; }
+#subnav-scroll::-webkit-scrollbar { display: none; }
+/* The pinned left rail — the mirror of .subnav-scrollers at the other end, and built
+   the same way: `flex: 0 0 auto` so it never shrinks, and a single rule + padding instead of a
+   fill, so the anchor reads as part of the row rather than as a chip in a box of its own. `gap` is
+   set even though it holds one control today: the rail is defined as "the row's anchors", and one
+   is a count, not a structure. The rule is on the RIGHT here because the fixed edge is on the left
+   — a clipped chip is then clipped against a line at whichever end you scrolled to. */
+.subnav-pinned { flex: 0 0 auto; display: flex; align-items: center; gap: 0.25rem; padding-right: 0.4rem; margin-right: 0.4rem; border-right: 1px solid var(--line); }
+.subnav-pinned[hidden] { display: none; }
+/* .sub-back already draws its own right-hand rule, to separate itself from the chips it preceded
+   INSIDE the run. In the rail that job belongs to the rail, so the control drops its own — two
+   parallel 1px lines 0.4rem apart is not a heavier separator, it is a mistake you can see. */
+.subnav-pinned .sub-back { margin-right: 0; padding-right: 0.5rem; border-right: none; border-radius: 4px; }
+.subnav-set { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.subnav-set[hidden] { display: none; }
+.sub-item {
+  padding: 0.2rem 0.5rem; border-radius: 4px; border: 1px solid transparent;
+  background: none; color: var(--muted); font: inherit; font-size: 0.8rem;
+  cursor: pointer; white-space: nowrap;
+}
+.sub-item:hover { color: var(--fg); background: var(--bg-3); }
+.sub-item.active { color: var(--fg); background: var(--bg-3); border-color: var(--line); }
+/* the back control the Domains drill publishes — set apart from the items it precedes */
+.sub-back { margin-right: 0.35rem; padding-right: 0.6rem; border-right: 1px solid var(--line); border-radius: 4px 0 0 4px; }
+.subnav-sep { width: 1px; height: 16px; background: var(--line); margin: 0 0.4rem; flex: 0 0 auto; }
+/* record counts on the domain chips — subordinate to the label, never competing with it */
+.sub-badge { margin-left: 0.35rem; color: var(--muted); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
+.sub-item.active .sub-badge { color: var(--fg); }
+.subnav-title { color: var(--fg); font-size: 0.8rem; font-weight: 600; margin-right: 0.5rem; white-space: nowrap; }
+
+/* the two chevrons — the fixed right end of the second bar ─────────────────
+   Separated from the run by a rule rather than by whitespace, the same device .sub-back uses on the
+   other end of the row: it says "the scrolling stops here" at a glance, and it means a chip clipped
+   by the scroll edge is clipped against a line instead of dissolving into the bar. The border and
+   padding are also the whole visual budget spent on these — no fill, no shadow, no fade-out mask.
+   They are the least important thing in the bar and should read that way until you need them.
+   `flex: 0 0 auto` because they are the one part of this row that must never shrink; the chip run
+   above is what gives. */
+.subnav-scrollers { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding-left: 0.4rem; margin-left: 0.4rem; border-left: 1px solid var(--line); }
+.subnav-scrollers[hidden] { display: none; }
+/* 24x24 is the WCAG 2.2 target-size floor (2.5.8) and the largest square this 32px bar can carry
+   with breathing room. --muted on --bg is well past the 3:1 a UI glyph owes. */
+.subnav-scroller {
+  width: 24px; height: 24px; padding: 0; display: grid; place-items: center;
+  background: none; border: 1px solid transparent; border-radius: 4px;
+  color: var(--muted); cursor: pointer;
+}
+.subnav-scroller:hover { color: var(--fg); background: var(--bg-3); }
+/* aria-disabled, not :disabled — see the index.html comment: `disabled` would drop focus to <body>
+   the moment you clicked your way to the end of the row. --text-subtle rather than an opacity fade,
+   so the inactive glyph is still a real token value and still clears 3:1 against the bar.
+   The hover rule above is re-stated here so an inactive button does not light up under the pointer
+   and promise a click it will refuse. */
+.subnav-scroller[aria-disabled="true"],
+.subnav-scroller[aria-disabled="true"]:hover { color: var(--text-subtle); background: none; cursor: default; }
+.subnav-scroller:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* the .win-glyph construction, at the second bar's smaller scale: one 10x10 grid, 1px stroke,
+   currentColor — so no font can change any of it and the two chrome glyph sets stay one family */
+.subnav-chev { width: 12px; height: 12px; display: block; fill: none; stroke: currentColor; stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ── the shared per-chat chrome bar ────────────────────────────────────────────
+   The #subnav metrics (32px, same padding/gap) on the top bar's --bg-2, so it reads as chrome
+   BOUND to the lane rather than page navigation. Chat pages only (app.js shows/hides it); every
+   control acts on the visible lane. The explicit [hidden] rule matters for the same reason as
+   #subnav's — display:flex would otherwise beat the UA's [hidden]{display:none}. */
+#chatbar { display: flex; align-items: center; gap: 0.25rem; height: 32px; min-width: 0; padding: 0 0.75rem; background: var(--bg-2); border-bottom: 1px solid var(--line); user-select: none; overflow-x: auto; scrollbar-width: none; }
+#chatbar::-webkit-scrollbar { display: none; }
+#chatbar[hidden] { display: none; }
+#chatbar .lane-title { font-size: 13px; font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 34%; flex: 0 1 auto; }
+/* display-only brain badge — .pill idiom; the sovereign lane carries the accent as its border */
+#chatbar .lane-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; padding-left: 0.5rem; }
+#chatbar .lane-sub:empty { display: none; }
+#chatbar .brain-badge { color: var(--muted); white-space: nowrap; flex: none; }
+#chatbar[data-driver="neleus"] .brain-badge:not(.unconfigured) { color: var(--text-brand); border-color: var(--accent); }
+/* the spacer splits left (identity) from right (state + controls); it absorbs ALL free space, so
+   .work-stop's own margin-left:auto gets none and Stop parks at the far right by ORDER */
+#chatbar .cb-spacer { flex: 1 1 0; min-width: 0.5rem; }
+/* selects (model + tier); the tier select carries its tier colours */
+#chatbar select { background: var(--bg-3); border: 1px solid var(--border-control); color: var(--muted); font: inherit; font-size: 11px; padding: 2px 6px; border-radius: 6px; cursor: pointer; max-width: 200px; }
+#chatbar select:hover { color: var(--fg); }
+#chatbar[data-tier="balanced"] .tier-select { color: var(--info); border-color: var(--info); }
+#chatbar[data-tier="autonomous"] .tier-select { color: var(--warn); border-color: var(--warn); }
+/* token readout — `used / limit tokens` beside the meter (the meter itself is the shared .ctx-meter) */
+#chatbar .ctx-text { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ── workbench: main, alone ──────────────────────────────────────────────────────────────────
+   There is no side column: navigation is #topnav, and the file tree lives
+   inside the chat page's lane register — ONE left panel showing either the lanes or the files.
+   The column is PINNED (the #app-row failure mode: an `auto` track with an
+   absolutely-positioned-only child collapses to zero width, which would render the sign-in page
+   at 0×0 while being perfectly present in the DOM). */
+#workbench { display: grid; grid-template-columns: 100%; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+#workbench > #main { grid-column: 1; grid-row: 2; }
+/* The licence notice: its own row above #main, so no page (absolute, inset 0 inside #main) covers it.
+   Hidden, it takes no height. */
+#workbench > #licence-banner { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: 10px; }
+#workbench > #licence-banner[hidden] { display: none; }
+
+/* pages */
+#main { position: relative; overflow: hidden; min-width: 0; }
+.page { position: absolute; inset: 0; display: none; flex-direction: column; overflow: auto; }
+.page.active { display: flex; }
+.page-head { padding: 22px 26px 10px; }
+.page-head h1 { margin: 0 0 2px; font-size: 21px; font-weight: 600; }
+/* Breadcrumb heading — Settings › Organisation. The trail lives INSIDE the h1, so the
+   page has exactly one heading; these rules only weight it, they never turn a div into one.
+   The trunk and the separator recede to --muted so the leaf (which simply inherits the h1's --fg
+   and 600) is what the eye lands on: you are on Organisation, and Settings is where it lives.
+   Colours are semantic tokens from tokens.renderer.css — no literal anywhere in this rule.
+   The Domains surface has a crumb of its own, in the OmniVault island's
+   stylesheet rather than here (omnivault/app/styles.js). Deliberate: the island may be served to hosts
+   that do NOT ship this file, so a
+   crumb defined here would render unstyled there. The shared seam between the two surfaces is the
+   TOKENS, which both load; the class rules are per-surface, exactly as .ov-toolbar and .ov-chip
+   are. Same class vocabulary (.crumb-root/.crumb-sep/.crumb-leaf) both sides. */
+.page-head h1.crumb { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; }
+.page-head h1.crumb .crumb-root { color: var(--muted); font-weight: 500; }
+.page-head h1.crumb .crumb-sep { color: var(--muted); font-weight: 400; }
+.page-head .search { margin-top: 12px; width: 320px; max-width: 100%; background: var(--bg-2); border: 1px solid var(--border-interactive); color: var(--fg); padding: 8px 11px; border-radius: 8px; font: inherit; }
+
+/* ---- the editor ---- */
+.editor-pane { display: flex; flex-direction: column; min-width: 0; }
+.editor { flex: 1; border: 0; resize: none; background: var(--bg); color: var(--fg); font: 13px/1.6 var(--mono); padding: 12px 14px; outline: none; tab-size: 2; }
+.btn-sm { background: var(--accent); color: var(--accent-contrast); border: 0; padding: 3px 12px; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.btn-sm:hover:not(:disabled) { background: var(--accent-hover); }
+.btn-sm:disabled { background: var(--bg-3); color: var(--muted); cursor: default; }
+
+.tree { padding: 6px 4px; font-size: 13px; }
+.tree .row { display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+.tree .row:hover { background: var(--bg-3); }
+.tree .row.file.open { background: var(--surface-selected); color: var(--text-brand); box-shadow: inset 2px 0 0 var(--accent); }
+.tree .twist { width: 12px; color: var(--muted); font-size: 10px; }
+.tree .children { margin-left: 12px; border-left: 1px solid var(--line); }
+
+/* ---- the system toast (a child of #main) — a transient failure notice for a fact about the APP,
+        never about a chat, so
+        it deliberately is not a chat surface. `viewIn` is its entry animation, and it is the one
+        the reduced-motion block below switches off. ---- */
+@keyframes viewIn { from { transform: translateX(26px); opacity: 0; } to { transform: none; opacity: 1; } }
+.system-toast { position: absolute; left: 16px; bottom: 16px; z-index: 40; max-width: min(420px, 60%);
+  background: color-mix(in srgb, var(--bg-2) 92%, transparent); border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--line));
+  border-radius: 10px; padding: 8px 12px; font-size: 12.5px; line-height: 1.5; color: var(--fg);
+  box-shadow: 0 6px 22px rgba(0,0,0,.36); animation: viewIn .16s ease; }
+.system-toast[hidden] { display: none; }
+
+/* ---- Vault ---- */
+.card { background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.placeholder { padding: 15px; }
+.placeholder p { margin: 0 0 10px; }
+.reg-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.reg-table th { text-align: left; padding: 8px 15px; color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--line); }
+.reg-table td { padding: 8px 15px; border-bottom: 1px solid var(--line); }
+.reg-table tr:last-child td { border-bottom: 0; }
+.reg-table tr.hidden { display: none; }
+.pill { font-size: 11px; padding: 2px 9px; border-radius: 20px; border: 1px solid var(--border-control); }
+.pill.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
+.pill.off { color: var(--dorm); }
+
+
+/* ---- Neleus — the single conversational command-line surface ---- */
+/* home view: docked editor (auto, hidden until a file opens) above the chats (1fr) */
+/* absolute+inset:0 (like the other pages) gives the grid a DEFINITE height so the `1fr` chat row is
+   bounded and .chat-log's overflow:auto actually scrolls — relative+no-height let it grow & clip instead. */
+#page-neleus { position: absolute; inset: 0; display: none; grid-template-rows: auto minmax(0, 1fr); min-height: 0; overflow: hidden; }
+#page-neleus.active { display: grid; }
+/* (There are no page-level overlay panels: build and History are per-chat —
+   both panels sit in-flow INSIDE the pane they act on, via the .chat-pane rules below.) */
+/* Pin the grid tracks explicitly. The chevrons/panels are absolutely positioned and the standing-
+   approvals chip is hidden until something is armed, so auto-placement would drop the content into an
+   AUTO row — the panes would then size to content and the composer float to the top with dead space
+   below. Row 1 = approvals chip (spans both columns), row 2 = the lane register (column 1) +
+   the chat stage (column 2 — dock + splitter + chats).
+   The dock is INSIDE the stage, so it does not span the
+   register — it belongs to the chat column, which is what makes beside-left/right coherent with a
+   register open. Both tracks are minmax(0,…)/auto
+   guarded so .chat-log keeps a bounded height and actually scrolls. */
+#page-neleus { grid-template-columns: auto minmax(0, 1fr); }
+#page-neleus > .autoapprove { grid-row: 1; grid-column: 1 / -1; justify-self: start; margin: 6px 26px 0; }
+#page-neleus > .register { grid-row: 2; grid-column: 1; }
+#page-neleus > .chat-stage { grid-row: 2; grid-column: 2; min-height: 0; min-width: 0; }
+/* The multi-lane model: every
+   lane keeps a mounted pane so a background turn always has a real DOM to stream into, but only the
+   FOCUSED lane's pane is displayed. data-count on #chats is a lane-count diagnostic only. */
+.chats { display: flex; min-height: 0; min-width: 0; }
+.chat-pane { display: none; flex: 1; min-width: 0; min-height: 0; background: var(--bg); }
+.chat-pane.pane-active { display: flex; }
+
+/* ── the LEFT PANEL: the lane register, and the file tree ────────────────────────────────────────
+   ~224px on --bg-2, collapsible to 0 (state persisted per user). Cards follow the status-first card
+   idioms: title + status dot, mono meta, status label + relative time. The
+   active lane carries the inset accent bar (with one visible
+   pane the register is where "which lane" is read).
+   It shows EITHER the lanes OR the files, never both — `data-panel` on #register is the single
+   source of truth and these two rules are the whole switch. `＋ New chat` and the tablist sit BELOW
+   whichever panel is showing, in that order: the button is the only affordance for starting a lane,
+   so it is never the thing that gets hidden. */
+.register { width: 224px; background: var(--bg-2); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; overflow: hidden; transition: width .16s ease; }
+.register.collapsed { width: 0; border-right: 0; }
+.register[data-panel="files"] > .register-cards,
+.register[data-panel="lanes"] > .tree { display: none; }
+.register-cards { flex: 1; overflow-y: auto; min-width: 224px; padding: 10px 10px 4px; display: flex; flex-direction: column; gap: 8px; }
+/* the tree — flex-fill + scroll, and the
+   same min-width as the cards so it cannot reflow while the panel animates shut */
+.register > .tree { flex: 1; overflow: auto; min-width: 224px; }
+/* the ghost add — a dashed full-width card */
+.register-new { flex: none; margin: 4px 10px 12px; padding: 9px 10px; background: none; border: 1px dashed var(--border-control); color: var(--muted); border-radius: 10px; cursor: pointer; font: inherit; font-size: 12.5px; }
+.register-new:hover { color: var(--fg); border-color: var(--accent); }
+/* the Lanes/Files tablist — a real tablist (aria-selected is maintained in app.js), pinned to the
+   bottom of the panel. Two equal halves so neither reads as the primary. The 20px left padding is
+   load-bearing, not taste: .register-chevron is an absolutely-positioned 16px tab on the page's left
+   edge at this same height, and without the inset it would sit ON the Lanes tab. */
+.panel-switch { flex: none; display: flex; gap: 4px; min-width: 224px; padding: 6px 10px 10px 20px; border-top: 1px solid var(--line); }
+.panel-tab { flex: 1; background: none; border: 1px solid transparent; color: var(--muted); font: inherit; font-size: 12px;
+  padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.panel-tab:hover { color: var(--fg); background: var(--bg-3); }
+.panel-tab[aria-selected="true"] { color: var(--fg); background: var(--bg-3); border-color: var(--line); }
+/* the panel's fold chevron — a slim tab pinned to the chat page's left edge, in the bottom-left
+   slot beside
+   the tablist (which insets its left padding to make room — see .panel-switch above). */
+.register-chevron { position: absolute; bottom: 25px; left: 0; z-index: 20; width: 16px; height: 30px;
+  display: grid; place-items: center; background: var(--bg-2); border: 1px solid var(--line); border-left: 0;
+  border-radius: 0 7px 7px 0; color: var(--muted); font-size: 12px; line-height: 1; cursor: pointer; -webkit-app-region: no-drag; }
+.register-chevron:hover { color: var(--fg); background: var(--bg-3); }
+.register-chevron.on { color: var(--accent); }
+
+/* lane card — status colors are fixed: amber glow = needs answer (outranks
+   everything) · blue (--work, the palette's one deliberate blue) = working · red = error/dead ·
+   green = finished-and-unread (fades to neutral on open — the .5s dot transition IS the fade) ·
+   idle = neutral dorm dot, NO glow · unknown = dorm + italic label (the brain is unreachable, so
+   the card refuses to claim idle class). */
+.lane-card { position: relative; background: var(--bg-3); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; cursor: pointer; transition: border-color .12s, background .12s; }
+.lane-card:hover { border-color: var(--accent); }
+.lane-card.active { box-shadow: inset 2px 0 0 var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.lane-card .lc-row1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.lane-card .lc-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dorm); flex: none; transition: background .5s, box-shadow .5s; }
+.lane-card .lc-title { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lane-card .lc-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lane-card .lc-state { display: flex; align-items: baseline; gap: 6px; font-size: 11px; margin-top: 3px; }
+.lane-card .lc-state-label { color: var(--muted); }
+.lane-card .lc-time { color: var(--muted); margin-left: auto; flex: none; }
+.lane-card[data-state="needs_input"] .lc-dot { background: var(--warn); box-shadow: 0 0 7px var(--warn); }
+.lane-card[data-state="needs_input"] .lc-state-label { color: var(--warn); font-weight: 600; }
+.lane-card[data-state="working"] .lc-dot { background: var(--work); box-shadow: 0 0 7px var(--work); }
+.lane-card[data-state="working"] .lc-state-label { color: var(--work); }
+.lane-card[data-state="error"] .lc-dot { background: var(--danger); box-shadow: 0 0 7px var(--danger); }
+.lane-card[data-state="error"] .lc-state-label { color: var(--danger); font-weight: 600; }
+.lane-card[data-state="unread"] .lc-dot { background: var(--ok); box-shadow: 0 0 7px var(--ok); }
+.lane-card[data-state="unread"] .lc-state-label { color: var(--ok); font-weight: 600; }
+.lane-card[data-state="unknown"] .lc-state-label { font-style: italic; }
+/* autonomous lanes — a DISTINCT ⚡ badge (a bordered tag in the tier's colour, deliberately NOT the
+   status dot's glow) so an autonomous+working lane is conspicuous while off-screen — a safety property */
+.lane-card .lc-auto { flex: none; color: var(--warn); font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--warn) 14%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 5px; padding: 0 4px; line-height: 16px; }
+/* close — a ghost ✕ */
+.lane-card .lc-x { flex: none; background: none; border: 0; color: var(--muted); font-size: 13px; line-height: 1; padding: 0 2px; cursor: pointer; opacity: .55; }
+.lane-card .lc-x:hover { opacity: 1; color: var(--danger); }
+
+/* ── the chat stage: dock ABOVE the chat or BESIDE it, one grid, one size var ──
+   The template is picked by data-dock-mode; --dock-size (set by splitter.js, px) sizes the dock
+   track, with a CSS default per axis. minmax() carries the floors: the chat column never drops
+   below 520px beside / 160px above — squeeze comes out of the dock track, never the chat. Every
+   track is minmax(0,…)-guarded so .chat-log keeps a bounded height and actually scrolls (the same
+   failure mode the row pinning above documents). */
+.chat-stage { display: grid; min-height: 0; min-width: 0; }
+.chat-stage[data-dock-mode="above"] {
+  grid-template-rows: minmax(0, var(--dock-size, 42vh)) auto minmax(160px, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "dock" "split" "chat";
+}
+.chat-stage[data-dock-mode="left"] {
+  grid-template-columns: minmax(0, var(--dock-size, 40%)) auto minmax(520px, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "dock split chat";
+}
+.chat-stage[data-dock-mode="right"] {
+  grid-template-columns: minmax(520px, 1fr) auto minmax(0, var(--dock-size, 40%));
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "chat split dock";
+}
+.chat-stage > .editor-dock { grid-area: dock; }
+.chat-stage > .dock-splitter { grid-area: split; }
+.chat-stage > .chats { grid-area: chat; }
+/* no file open → the stage is the chat alone; the divider disappears with the dock */
+.chat-stage:has(> .editor-dock[hidden]) { grid-template: "chat" minmax(0, 1fr) / minmax(0, 1fr); }
+.chat-stage:has(> .editor-dock[hidden]) > .dock-splitter { display: none; }
+
+/* the divider — IS the dock/chat hairline (the dock has no border of its own) */
+.dock-splitter { background: var(--line); }
+.chat-stage[data-dock-mode="above"] > .dock-splitter { height: 5px; cursor: row-resize; }
+.chat-stage[data-dock-mode="left"] > .dock-splitter, .chat-stage[data-dock-mode="right"] > .dock-splitter { width: 5px; cursor: col-resize; }
+.dock-splitter:hover, .dock-splitter.dragging { background: var(--accent); }
+/* during a drag: pin the resize cursor everywhere, stop text selection, and freeze the left panel's
+   .16s width transition so it cannot animate against the divider */
+body.dock-dragging { user-select: none; }
+body.dock-dragging-y { cursor: row-resize; }
+body.dock-dragging-x { cursor: col-resize; }
+body.dock-dragging .register { transition: none; }
+/* (There is no .chats grid here: one visible lane, panes mounted off-screen — those rules
+   live above, next to the register. The stage places #chats by grid-area; .chats stays a flex box.) */
+.chat-col { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* (There is no per-pane bar:
+   the ONE shared #chatbar above carries the title/meter/selects/Build chrome for the visible lane,
+   and the register is the way lanes open and close. The per-chat PANELS
+   below — tier banner, build/history panels, brain picker — deliberately stay in-flow per pane.) */
+.tier-banner { background: color-mix(in srgb, var(--warn) 12%, transparent); border-bottom: 1px solid var(--warn); color: var(--warn); font-size: 11px; line-height: 1.45; padding: 6px 14px; }
+/* (Only one pane is ever displayed, so the active accent is on the register's active lane card,
+   not on a pane.) */
+/* Context-window meter (green/yellow/red, mirrors the statusline thresholds) */
+.ctx-meter { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+/* the explicit [hidden] rule matters (the .working[hidden] lesson): `display: inline-flex` above
+   would otherwise beat the UA's [hidden]{display:none} and leave a 0/0 meter on a fresh lane */
+.ctx-meter[hidden] { display: none; }
+.ctx-meter .ctx-bar { width: 54px; height: 6px; border-radius: 4px; background: var(--bg-3); overflow: hidden; }
+.ctx-meter .ctx-fill { display: block; height: 100%; width: 0; transition: width .3s; }
+.ctx-meter.green .ctx-fill { background: var(--ok); }
+.ctx-meter.yellow .ctx-fill { background: var(--warn); }
+.ctx-meter.red .ctx-fill { background: var(--danger); }
+.ctx-meter.red .ctx-pct { color: var(--danger); }
+/* "n/a — not reported": the gateway sent no usage for this chat. The bar is EMPTY and
+   plainly so (no fill colour to read a level off), because the number is unknown, not zero. */
+.ctx-meter.na { font-style: italic; }
+.ctx-meter.na .ctx-fill { background: none; }
+/* (The shared #chatbar uses the base .ctx-meter and .tb-btn idioms directly.) */
+/* Per-chat Build: armed per conversation; the confirm panel is a normal in-flow block at the
+   top of the pane — it must be unmissable in the chat it arms. (The button is on #chatbar.) */
+.chat-pane > .chat-col > .build-panel { margin: 6px 10px 4px; }
+/* Per-pane History panel, in-flow exactly like .build-panel */
+.chat-pane > .chat-col > .history-panel { margin: 6px 10px 4px; }
+/* Pre-first-turn brain picker: the pane's in-flow brain choice until the chat's first
+   turn (mid-chat the lane is locked server-side — the #chatbar badge is display-only).
+   A FRAMED welcome card: the + flow lands a fresh lane on this panel. */
+.brain-picker { margin: 26px auto 10px; width: min(460px, calc(100% - 52px)); background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; padding: 24px 26px 22px; text-align: center; }
+.brain-picker .picker-lede { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+.brain-picker .picker-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.brain-picker .pick-brain { background: var(--bg-2); border: 1px solid var(--border-control); color: var(--fg); font: inherit; font-size: 14px; padding: 12px 22px; border-radius: 10px; cursor: pointer; }
+.brain-picker .pick-brain:hover { border-color: var(--accent); }
+.brain-picker .pick-brain.sel { border-color: var(--accent); background: var(--accent-subtle); color: var(--text-brand); }
+.build-panel { margin: 0 26px 8px; background: var(--bg-2); border: 1px solid var(--warn); border-radius: 10px; padding: 13px 15px; font-size: 13px; }
+.build-panel h3 { margin: 0 0 7px; font-size: 13px; }
+.build-panel code { word-break: break-all; }
+.build-panel .secret { font-family: var(--mono); font-size: 15px; letter-spacing: 1px; background: var(--bg); padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); display: inline-block; margin: 6px 0; }
+.build-panel input { background: var(--bg); border: 1px solid var(--border-interactive); color: var(--fg); border-radius: 7px; padding: 7px 10px; font: inherit; width: 120px; letter-spacing: 3px; text-align: center; }
+.build-panel .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.build-panel button { border: 0; border-radius: 7px; padding: 7px 14px; cursor: pointer; font: inherit; font-size: 13px; }
+.build-panel .go { background: var(--ok); color: var(--accent-contrast); font-weight: 600; }
+.build-panel .cancel { background: var(--bg-3); color: var(--fg); border: 1px solid var(--line); }
+.build-panel .err { color: var(--danger); }
+/* Slash-command palette: a compact completion list docked above the composer. Rows COMPLETE the
+   input (Enter executes, like the send button) — visual idiom follows the build/history panels. */
+.slash-pop { margin: 0 26px 4px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 4px; font-size: 13px; }
+.slash-pop .slash-row { display: flex; gap: 8px; align-items: baseline; padding: 5px 8px; border-radius: 7px; cursor: pointer; }
+.slash-pop .slash-row:hover { background: var(--bg-3); }
+.slash-pop .slash-name { font-family: var(--mono); font-weight: 600; }
+.slash-pop .slash-args { font-family: var(--mono); color: var(--muted); }
+.slash-pop .slash-desc { color: var(--muted); margin-left: auto; text-align: right; }
+/* Chat-history panel (in-flow, like the build panel) */
+.history-panel { margin: 0 26px 8px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px; font-size: 13px; max-height: 320px; overflow: auto; }
+.history-panel .hist-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 8px; color: var(--muted); }
+.history-panel .hist-empty { padding: 8px; }
+.hist-row { display: flex; align-items: center; gap: 4px; border-radius: 8px; }
+.hist-row:hover { background: var(--bg-3); }
+.hist-row.current { background: color-mix(in srgb, var(--accent) 12%, var(--bg-2)); }
+.hist-open { flex: 1; min-width: 0; text-align: left; background: none; border: 0; color: var(--fg); cursor: pointer; padding: 7px 9px; border-radius: 8px; }
+.hist-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hist-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.hist-rename { flex: 1; background: var(--bg); border: 1px solid var(--accent); color: var(--fg); border-radius: 7px; padding: 6px 9px; font: inherit; font-size: 13px; }
+/* the panel is /resume's picker: a live filter over the brain's session search, and a
+   keyboard selection that must be visible enough to act on blind (↑ ↓ then Enter). `.sel` is the
+   KEYBOARD cursor and outranks `.current` (the chat already open in this lane) on purpose. */
+.history-panel .hist-search { width: 100%; box-sizing: border-box; margin: 0 0 6px; background: var(--bg); border: 1px solid var(--border-interactive); color: var(--fg); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; }
+.history-panel .hist-search:focus { outline: none; border-color: var(--accent); }
+.hist-row.sel { background: color-mix(in srgb, var(--accent) 22%, var(--bg-2)); box-shadow: inset 2px 0 0 var(--accent); }
+.chat-log { flex: 1; overflow: auto; padding: 10px 26px; display: flex; flex-direction: column; gap: 14px; }
+.msg { max-width: 760px; }
+.msg .who { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 3px; }
+.msg.user { align-self: flex-end; text-align: right; }
+.msg.user .bubble { background: var(--surface-selected); color: var(--text-brand); border-color: var(--border-control); }
+.bubble { background: var(--bg-3); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; white-space: pre-wrap; word-wrap: break-word; }
+.msg.neleus .bubble { border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.bubble.thinking { color: var(--muted); font-style: italic; font-size: 13px; }
+
+/* ── Rendered markdown (.md is set by renderBubble() only when the HTML was sanitized) ──────────
+   A plain bubble keeps `white-space: pre-wrap` because its newlines ARE the layout. A rendered one
+   must drop it — the block elements own their spacing, and pre-wrap would double every gap. */
+.bubble.md { white-space: normal; }
+.bubble.md > :first-child { margin-top: 0; }
+.bubble.md > :last-child { margin-bottom: 0; }
+.bubble.md p { margin: 0 0 8px; }
+.bubble.md h1, .bubble.md h2, .bubble.md h3,
+.bubble.md h4, .bubble.md h5, .bubble.md h6 { margin: 14px 0 6px; line-height: 1.25; font-weight: 650; }
+.bubble.md h1 { font-size: 1.28em; } .bubble.md h2 { font-size: 1.17em; } .bubble.md h3 { font-size: 1.06em; }
+.bubble.md h4, .bubble.md h5, .bubble.md h6 { font-size: 1em; color: var(--muted); }
+.bubble.md ul, .bubble.md ol { margin: 0 0 8px; padding-left: 22px; }
+.bubble.md li { margin: 2px 0; }
+.bubble.md li > ul, .bubble.md li > ol { margin: 2px 0; }
+.bubble.md li input[type="checkbox"] { margin-right: 6px; vertical-align: middle; } /* GFM task lists */
+.bubble.md a { color: var(--text-brand); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 2px; }
+.bubble.md strong { font-weight: 680; }
+.bubble.md del { opacity: .65; }
+.bubble.md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.bubble.md blockquote { margin: 0 0 8px; padding: 2px 0 2px 12px; border-left: 3px solid color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--muted); }
+/* Code: inline stays in the text flow; a fenced block scrolls on its own so a long line never
+   widens the bubble and forces the whole chat column to scroll sideways. */
+.bubble.md code { font-family: var(--mono); font-size: .92em; background: color-mix(in srgb, var(--bg-2) 70%, transparent); border: 1px solid var(--line); border-radius: 4px; padding: .1em .35em; }
+.bubble.md pre { margin: 0 0 8px; padding: 10px 12px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+.bubble.md pre code { background: none; border: 0; padding: 0; font-size: .9em; line-height: 1.45; white-space: pre; }
+.bubble.md table { border-collapse: collapse; margin: 0 0 8px; display: block; overflow-x: auto; max-width: 100%; }
+.bubble.md th, .bubble.md td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; }
+.bubble.md th { background: var(--bg-2); font-weight: 620; }
+.bubble.md img { max-width: 100%; border-radius: 6px; }
+/* The user bubble sits on the selected surface, so its code and quotes take a darker well than the chrome's. */
+.msg.user .bubble.md code, .msg.user .bubble.md pre { background: var(--bg-sunken); border-color: var(--border-control); }
+.msg.user .bubble.md a { color: inherit; }
+/* Explorer image preview — a read-only image shown in the editor dock instead of the (utf8) textarea. */
+/* image preview with a camera: the viewport clips, the
+   <img> sits at natural size under a translate+scale transform (image-viewer.js owns it). */
+.image-viewport { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg-2); cursor: grab; touch-action: none; }
+.image-viewport[hidden] { display: none; }
+.image-viewport.panning { cursor: grabbing; }
+.editor-image { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; -webkit-user-drag: none; }
+/* floating zoom controls, docked bottom-right */
+.iv-controls { position: absolute; right: 14px; bottom: 14px; display: flex; flex-direction: column; gap: 6px; }
+.iv-controls button { width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--line); background: color-mix(in srgb, var(--bg-2) 88%, transparent); color: var(--fg); font-size: 13px; cursor: pointer; }
+.iv-controls button:hover { background: var(--bg-3); border-color: var(--accent); }
+/* dock-placement toggles in the editor head (⊤ above · ⊢ beside-left · ⊣ beside-right) */
+.dock-modes { display: inline-flex; gap: 2px; margin-right: 6px; }
+.dock-modes .btn-sm.active { color: var(--text-brand); box-shadow: inset 0 -2px 0 var(--accent); }
+.tool-line { font-size: 12px; color: var(--muted); padding: 2px 0; }
+.tool-line .t-ico { color: var(--accent); }
+/* Live "working" indicator — sits just above the composer; proves a turn is still in flight. */
+.working { display: flex; align-items: center; gap: 8px; padding: 6px 26px; font-size: 12px; color: var(--muted); }
+/* display:flex above beats the UA's [hidden]{display:none} (author origin wins), so without this rule
+   w.hidden=true is visually INERT — the spinner spins forever once created. This makes the hidden attribute real. */
+.working[hidden] { display: none; }
+.working-label { color: var(--muted); }
+/* Stop, on the working row itself: the halt control belongs where the evidence of running is.
+   `margin-left:auto` parks it at the far edge so it can't be hit while reaching for anything else, and
+   [hidden] is spelled out for the same reason .working[hidden] is — the flex display above would
+   otherwise beat the UA rule and leave a Stop visible on a lane that cannot honour it. */
+.work-stop { margin-left: auto; font-size: 11px; padding: 2px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-2); color: var(--muted); cursor: pointer; flex: none; }
+.work-stop:hover { color: var(--fg); border-color: var(--accent); }
+.work-stop[hidden] { display: none; }
+.spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.perm { border: 1px solid var(--warn); border-radius: 10px; padding: 11px 13px; background: color-mix(in srgb, var(--warn) 9%, var(--bg-2)); }
+.perm .perm-head { font-weight: 600; margin-bottom: 4px; }
+.perm pre { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 8px; font-size: 12px; max-height: 160px; overflow: auto; margin: 8px 0; }
+.perm .perm-btns { display: flex; gap: 8px; }
+.perm button { border: 0; border-radius: 7px; padding: 5px 14px; cursor: pointer; font: inherit; font-size: 13px; }
+.perm .approve { background: var(--ok); color: var(--accent-contrast); }
+.perm .deny { background: var(--bg-3); color: var(--fg); border: 1px solid var(--line); }
+.perm .perm-btns { flex-wrap: wrap; }
+.perm .approve-all { background: var(--accent-subtle); color: var(--text-brand); border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.perm .approve-all:hover { background: color-mix(in srgb, var(--accent) 22%, var(--bg-3)); }
+
+/* standing "approve all" header chip — lists armed kinds, each with a ✕ to revoke */
+.autoapprove { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; }
+/* the explicit [hidden] rule matters: `display: inline-flex` above would beat the UA's [hidden] rule */
+.autoapprove[hidden] { display: none; }
+.autoapprove .aa-label { font-size: 11px; color: var(--warn); font-weight: 600; }
+.autoapprove .aa-kind { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 4px 2px 8px; border-radius: 20px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.autoapprove .aa-x { background: none; border: 0; color: inherit; font-size: 13px; line-height: 1; cursor: pointer; padding: 0 2px; opacity: .7; }
+.autoapprove .aa-x:hover { opacity: 1; color: var(--danger); }
+/* Inline watchable terminal block (a live command in the chat) */
+.exec-block { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); overflow: hidden; }
+.exec-block.running { border-color: color-mix(in srgb, var(--work) 40%, var(--line)); }
+.exec-block.ok { border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.exec-block.err { border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+.exec-head { display: flex; align-items: center; gap: 8px; padding: 7px 11px; cursor: pointer; background: var(--bg-3); font-size: 12px; }
+.exec-cmd { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; font-family: var(--mono); }
+.exec-cmd .exec-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exec-caret { color: var(--muted); transition: transform .15s; }
+.exec-block.collapsed .exec-caret { transform: rotate(-90deg); }
+.exec-dollar { color: var(--muted); font-weight: 600; }
+.exec-status { color: var(--muted); font-family: var(--mono); white-space: nowrap; }
+.exec-block.running .exec-status { color: var(--work); }
+.exec-block.ok .exec-status { color: var(--ok); }
+.exec-block.err .exec-status { color: var(--danger); }
+.exec-stop { background: color-mix(in srgb, var(--danger) 18%, var(--bg-2)); color: var(--danger); border: 1px solid var(--danger); border-radius: 6px; padding: 2px 9px; font: inherit; font-size: 11px; cursor: pointer; }
+.exec-body { height: 220px; padding: 4px 6px; background: var(--bg); }
+.exec-block.collapsed .exec-body { display: none; }
+/* A frozen (disposed) terminal's buffer as static text — auto-height, scroll if long. */
+.exec-body:has(.exec-frozen) { height: auto; max-height: 320px; overflow: auto; }
+.exec-frozen { margin: 0; font: 12px/1.4 var(--mono); color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+.exec-body .xterm { height: 100%; }
+.perm.resolved { opacity: .6; }
+/* Clarifying-question card (extends .perm; accent border instead of the amber approval tone) */
+.perm.askq { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 8%, var(--bg-2)); }
+.askq .askq-q { margin: 8px 0; }
+.askq .askq-label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 3px; }
+.askq .askq-text { font-size: 13px; margin-bottom: 7px; }
+.askq .askq-opts { display: flex; flex-wrap: wrap; gap: 7px; }
+.askq .askq-opt { background: var(--bg-3); color: var(--fg); border: 1px solid var(--border-control); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.askq .askq-opt:hover { border-color: var(--accent); }
+.askq .askq-opt.sel { background: color-mix(in srgb, var(--accent) 22%, var(--bg-3)); border-color: var(--accent); color: var(--fg); }
+
+.composer { display: flex; align-items: flex-end; gap: 8px; padding: 12px 26px 16px 20px; border-top: 1px solid var(--line); }
+.composer .chat-send-col { align-self: center; display: flex; align-items: center; gap: 6px; }
+.composer textarea { flex: 1; resize: none; background: var(--bg-2); border: 1px solid var(--border-interactive); color: var(--fg); border-radius: 10px; padding: 11px 14px; font: 15px/1.55 var(--mono); max-height: 257px; overflow-y: auto; }
+.composer textarea:focus { outline: none; border-color: var(--accent); }
+
+/* a user `!` command runs in a live interactive shell block (reuses .exec-block); a brighter ! marker */
+.exec-block.term-interactive .exec-dollar { color: var(--accent); }
+
+/* Editor — docks above or beside the chats when a file opens. */
+/* the dock's size + its dividing hairline belong to the .chat-stage grid track + .dock-splitter
+ — a fixed 42vh height would fight the draggable divider in every mode */
+.editor-dock { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg-2); }
+.editor-dock[hidden] { display: none; }
+.editor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--line); font-size: 12px; background: var(--bg-2); }
+.editor-head .ed-head-btns { display: flex; gap: 6px; flex-shrink: 0; }
+/* beside modes make the dock narrow — the path ellipsizes rather than shoving the buttons out */
+.editor-head #open-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-dock .editor-pane { display: flex; flex-direction: column; min-width: 0; flex: 1; min-height: 0; }
+.btn-sm.ghost { background: var(--bg-3); color: var(--muted); font-weight: 400; }
+.btn-sm.ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
+.btn-send { background: var(--accent); color: var(--accent-contrast); border: 0; border-radius: 10px; padding: 0 18px; font: inherit; font-weight: 600; cursor: pointer; }
+.btn-send:hover:not(:disabled) { background: var(--accent-hover); }
+.btn-send:disabled { background: var(--bg-3); color: var(--muted); cursor: default; }
+
+/* Inline completion block (a subagent's returned summary, collapsible like .exec-block) */
+.completion { border: 1px solid color-mix(in srgb, var(--ok) 38%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--ok) 7%, var(--bg-2)); overflow: hidden; max-width: 760px; }
+.completion .comp-head { display: flex; align-items: center; gap: 8px; padding: 7px 11px; cursor: pointer; font-size: 12px; }
+.completion .comp-caret { color: var(--muted); transition: transform .15s; }
+.completion.collapsed .comp-caret { transform: rotate(-90deg); }
+.completion .comp-title { color: var(--ok); font-weight: 600; flex: 1; }
+.completion .comp-body { padding: 8px 12px 11px; border-top: 1px solid var(--line); white-space: pre-wrap; word-wrap: break-word; font-size: 13px; color: var(--fg); }
+.completion.collapsed .comp-body { display: none; }
+.tool-line.done-line { color: var(--ok); }
+
+/* Inline edit diff (+/− lines), mirrors the broker's approval-card preview */
+.diff { font-family: var(--mono); font-size: 11.5px; line-height: 1.45; margin: 3px 0 6px 20px; border-left: 2px solid var(--line); padding: 2px 0 2px 9px; max-height: 220px; overflow: auto; }
+.diff .dline { white-space: pre-wrap; word-break: break-all; }
+.diff .del { color: var(--danger); background: color-mix(in srgb, var(--danger) 11%, transparent); }
+.diff .add { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+
+/* "Discuss / none of these" affordance on a clarifying-question card */
+.askq .askq-discuss { margin-top: 4px; }
+.askq .askq-discuss .btn-discuss { background: none; border: 1px dashed var(--line); color: var(--muted); border-radius: 8px; padding: 5px 12px; font: inherit; font-size: 12px; cursor: pointer; }
+.askq .askq-discuss .btn-discuss:hover { color: var(--fg); border-color: var(--accent); }
+.askq .askq-hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+.perm.askq.discussing { border-style: dashed; }
+
+/* ── .gl-* shared vocabulary classes: settings and other page modules
+   deliberately REUSE these two (the no-new-classes rule). ── */
+.gl-empty { color: var(--muted); padding: 18px 2px; }
+.gl-cat { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 1px 7px; text-transform: uppercase; letter-spacing: .03em; }
+
+/* ── .gl-* form vocabulary: Settings, Account and any installed extension's settings view or page build their
+   rows, labels, inputs and cards from these. An extension brings any other class in its own stylesheet
+   (shell.addStylesheet in renderer/extensions.js). ── */
+.gl-page { padding: 0 26px 30px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+.gl-card { background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 15px; }
+.gl-card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.gl-card-name { font-family: var(--font-display); font-size: 15.5px; font-weight: 600; color: var(--text-brand); }
+.gl-meta { font-size: 12px; color: var(--muted); flex: 1; }
+.gl-card-desc { margin: 7px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.gl-form { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.gl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gl-lbl { font-size: 12px; color: var(--muted); min-width: 76px; }
+.gl-input { background: var(--bg-3); border: 1px solid var(--border-interactive); color: var(--fg); padding: 6px 10px; border-radius: 7px; font: inherit; font-size: 13px; flex: 1; min-width: 180px; }
+.gl-select { background: var(--bg-3); border: 1px solid var(--border-interactive); color: var(--fg); padding: 6px 10px; border-radius: 7px; font: inherit; font-size: 13px; cursor: pointer; max-width: 340px; }
+.gl-error { color: var(--danger); font-size: 12.5px; min-height: 1em; }
+.gl-actions { display: flex; gap: 8px; align-items: center; }
+.gl-section { border: 1px solid var(--line); border-radius: 10px; padding: 10px 13px; display: flex; flex-direction: column; gap: 9px; }
+.gl-section-head { font-size: 12.5px; font-weight: 600; color: var(--text-brand); }
+.gl-text { font-size: 13px; color: var(--fg); line-height: 1.45; }
+.gl-note { font-size: 11.5px; color: var(--ok); }
+.gl-note.err { color: var(--danger); }
+
+/* ══ SIGN-IN ═══════════════════════════════════════════════════════════════════════
+   A quiet centred form on the canvas: this is a screen you pass through in two seconds, and
+   standing state that is almost always fine is noise, not information. The
+   connection facts are READ, and appear only inside the failure that makes them worth saying.
+
+   The wordmark is the drawn logo, not set type; the interface face owns every control and label. No gradient,
+   no glass, no drop shadow. Every colour is a token: hardcoded hexes are
+   the pipeline-discipline violation the design system exists to
+   prevent. --border-interactive and --focus-ring exist because no other
+   border token in the system clears the 3:1 that WCAG 1.4.11 requires to bound a control. */
+
+/* Pre-auth chrome. HIDDEN, not disabled — the codebase's own rule, written twice in index.html:
+   "a bar entry whose target does not exist is an inert control, and we do not ship those."
+
+   What stays live is the window controls and the drag region: a frameless window you cannot move is
+   as trapped as one you cannot close.
+
+   The ≡ app menu is hidden too: its dropdowns ARE the post-login navigation.
+   Naming where an unauthenticated viewer can go next is not a service to
+   them. Quit is available as ✕, which is right there and reachable.
+
+   .tb-brand goes for a plainer reason: the sign-in card already carries the wordmark,
+   directly below it. Two of the same identity on one screen is one too many — the
+   sign-in card is the identity on that screen, and the bar is empty behind it. It returns the moment
+   data-auth flips to "in", where it is the only identity in the bar. */
+/* (The file tree lives inside
+   #register, which lives inside #page-neleus, so pre-auth it is hidden structurally: #page-auth is
+   the active page.) */
+#app[data-auth="pending"] #topnav,
+#app[data-auth="pending"] .tb-user-btn,
+#app[data-auth="pending"] .tb-appmenu,
+#app[data-auth="pending"] .tb-brand,
+#app[data-auth="pending"] #subnav,
+#app[data-auth="pending"] #chatbar { display: none; }
+
+/* The container carries the .auth-overlay class as a stable test hook — e2e harnesses drive
+   `.auth-overlay input[type=...]`. It is not an overlay in any other sense: no position:fixed,
+   no inset, no z-index. It simply centres the card on the page. */
+#page-auth { padding: 0; overflow: hidden; }
+#page-auth .auth-overlay {
+  display: flex; flex: 1 1 auto; min-height: 0; overflow: auto;
+  align-items: center; justify-content: center; padding: 24px; background: var(--bg);
+}
+
+.auth-card { width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 14px; text-align: center; }
+/* The wordmark: an inline SVG drawn in currentColor (auth.js builds it). Sized by height, so the
+   viewBox keeps its ratio. */
+.auth-word { display: flex; justify-content: center; color: var(--text-brand); margin-bottom: 6px; }
+.auth-word svg { display: block; height: 44px; width: auto; }
+/* "Sign in" is VISUALLY hidden, not deleted.
+   It stays in the DOM because it is doing two jobs the button cannot: it is the page's only heading,
+   and #page-auth is aria-labelledby="auth-h" — delete the element and the page loses both its
+   accessible name and its h1. A <button> is not a heading and does not substitute for one.
+   position:absolute here is the standard visually-hidden clip, NOT overlay shape: the card is the
+   containing block and the element is 1px. */
+.auth-h {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+/* Labels and errors read left-to-right against their fields; only the masthead is centred. */
+.auth-field { display: flex; flex-direction: column; gap: 5px; text-align: left; }
+/* A visible <label for>. Placeholders are not labels. */
+.auth-label { font-size: 12.5px; font-weight: 600; color: var(--fg); }
+.auth-input {
+  height: 40px; padding: 0 11px; font: inherit; font-size: 14px;
+  color: var(--fg); background: var(--bg-2);
+  border: 1px solid var(--border-interactive); border-radius: 8px; outline: none;
+  /* NEVER --bg-sunken here: border-interactive is only 2.81:1 on the sunken well, so a control
+     placed there cannot be legally bounded. Sunken is for static display. */
+}
+.auth-input:focus-visible, .auth-show:focus-visible, .auth-submit:focus-visible, .auth-retry:focus-visible {
+  outline: 2px solid var(--focus-ring); outline-offset: 2px; border-color: var(--focus-ring);
+}
+.auth-input[aria-invalid="true"] { border-color: var(--danger); }
+.auth-pwwrap { display: flex; gap: 6px; align-items: stretch; }
+.auth-pwwrap .auth-input { flex: 1 1 auto; min-width: 0; }
+/* a real button, not an icon glyph with a click handler */
+.auth-show { flex: 0 0 auto; width: 40px; height: 40px; display: grid; place-items: center; font: inherit; font-size: 11px; font-weight: 600; color: var(--muted); background: var(--bg-2); border: 1px solid var(--border-interactive); border-radius: 8px; cursor: pointer; }
+.auth-show:hover { color: var(--fg); background: var(--bg-hover); }
+.auth-show[aria-pressed="true"] { color: var(--text-brand); border-color: var(--accent); }
+
+.auth-submit {
+  height: 40px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+  color: var(--accent-contrast); background: var(--accent-strong);
+  border: 1px solid var(--accent-strong); border-radius: 8px;
+  /* the label takes --accent-contrast: the one text colour made to sit on the accent fill */
+}
+.auth-submit:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+/* aria-disabled, NOT disabled: `disabled` drops focus to <body> mid-task. Styled + inert, still focusable. */
+.auth-submit[aria-disabled="true"] { opacity: .62; cursor: default; }
+
+/* Persistent and initially empty, so the alert is announced when it fills rather than on insertion.
+   Left-aligned with the fields it describes, not with the centred masthead. */
+.auth-err { min-height: 17px; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--danger); text-align: left; }
+.auth-err:empty { min-height: 4px; }
+.auth-retry { margin-left: 6px; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--text-brand); background: none; border: 0; padding: 0; text-decoration: underline; text-decoration-color: var(--accent); cursor: pointer; }
+/* Quick sign-in. [hidden] must win over the display rules above. */
+.auth-card [hidden] { display: none !important; }
+.auth-welcome { margin: 0; font-size: 15px; color: var(--fg); }
+.auth-alt { align-self: center; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--text-brand); background: none; border: 0; padding: 4px; text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; cursor: pointer; }
+.auth-alt:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
+
+/* Reflow (WCAG 1.4.10). minWidth is 1024, but at 200% zoom the effective viewport is ~512 CSS px.
+   A centred single column already reflows; only the masthead needs to give back some height. */
+@media (max-width: 720px) {
+  .auth-word svg { height: 34px; }
+}
+
+/* prefers-reduced-motion. Triaged rather than a
+   blanket `animation: none`, which would be its own accessibility defect: `viewIn` is a full-page
+   26px translate and is the vestibular trigger, so it goes. `pulse` is opacity-only and `spin` is a
+   14px area — removing those leaves a busy control with no feedback at all, which is worse for the
+   user this query exists to protect. */
+@media (prefers-reduced-motion: reduce) {
+  /* `viewIn` is the only transform animation in the shell (a 26px translateX), and the system
+     toast is its one carrier. `pulse` and `spin` are deliberately left running —
+     see above. */
+  .system-toast { animation: none; }
+  #page-auth, #page-auth * { transition: none; }
+}

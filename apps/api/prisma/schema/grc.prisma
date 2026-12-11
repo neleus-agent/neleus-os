@@ -1,0 +1,4519 @@
+// Copyright (c) 2026 Omnitrex
+// SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+// Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+// ============================================================================
+// GRC Platform schema: a node-based data model in which every record is a Node in a domain and layer.
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// USERS
+// ============================================================================
+
+model User {
+  id           String @id @default(cuid())
+  email        String @unique
+  passwordHash String
+  firstName    String
+  lastName     String
+
+  // Vendor staff vs client user distinction
+  isPlatformStaff Boolean @default(false)
+
+  // Role in the system
+  role Role @default(VIEWER)
+
+  // The install's single OWNER, the contractee. OWNER = ADMIN + this
+  // flag (not a Role value, so every existing ADMIN check still admits the owner). Enforced in
+  // SQL only, invisible to Prisma (never `migrate dev`): one per Group (partial unique index
+  // "User_one_owner_per_group"), CHECK owner => ADMIN, active and in a group, and a BEFORE DELETE
+  // trigger refusing an owner row. No route writes it; read from the DB at check time, never the JWT.
+  isOwner Boolean @default(false)
+
+  // Max sensitivity clearance for field-level visibility masking. ADMIN bypasses.
+  // Default MEDIUM: users see LOW+MEDIUM fields; the HIGH tier (risk loss data, etc.)
+  // requires explicit elevation to HIGH.
+  maxClearanceTier NodeSensitivityTier @default(MEDIUM)
+
+  // Status
+  isActive               Boolean   @default(true)
+  emailVerified          Boolean   @default(false)
+  emailVerifiedAt        DateTime? // When email was verified
+  emailVerificationDueAt DateTime? // Grace period deadline (48h after signup)
+  deletionScheduledAt    DateTime? // GDPR: scheduled deletion date for 30-day grace period
+
+  // Organizational assignment (null for vendor staff)
+  groupId String?
+  group   Group?  @relation(fields: [groupId], references: [id])
+
+  // Manager relationship (self-reference)
+  managerId     String?
+  manager       User?   @relation("ManagerRelation", fields: [managerId], references: [id])
+  directReports User[]  @relation("ManagerRelation")
+
+  // Job info
+  jobTitle   String?
+  phone      String?
+  employeeId String? // Optional employee identifier for HRIS integration
+
+  // Org-unit scope: if set, user can only see nodes within this ORG subtree
+  orgUnitScopeNodeId String?
+  orgUnitScope       Node?   @relation("UserOrgUnitScope", fields: [orgUnitScopeNodeId], references: [id], onDelete: SetNull)
+
+  // Employment details (new)
+  startDate        DateTime?
+  employmentType   EmploymentType?
+  workLocation     String? // Office name or "Remote"
+  departmentNodeId String? // Reference to a Node in ORG domain
+
+  // Employment status & lifecycle — unified: statusValue (USER-scope StatusConfig) is the single source of truth.
+  statusValue       String? // Employment/lifecycle status, validated against USER-scope StatusConfig
+  terminatedAt      DateTime?
+  terminationReason String?
+  leaveStartDate    DateTime?
+  leaveEndDate      DateTime?
+  leaveType         String?
+
+  // Emergency contact (new)
+  emergencyContactName     String?
+  emergencyContactPhone    String?
+  emergencyContactRelation String? // "Spouse", "Parent", "Sibling", etc.
+
+  // Encrypted companion columns (Level 2 encryption — PII)
+  phoneEncrypted                 Json?
+  emergencyContactNameEncrypted  Json?
+  emergencyContactPhoneEncrypted Json?
+  terminationReasonEncrypted     Json?
+
+  // Profile
+  avatarUrl String? // URL to user's avatar image
+
+  // Timestamps
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  lastLoginAt DateTime?
+
+  // Refresh tokens
+  refreshTokens RefreshToken[]
+
+  // Passkeys (WebAuthn platform credentials)
+  webAuthnCredentials WebAuthnCredential[]
+
+  // Audit logs
+  auditLogs AuditLog[]
+
+  // Layered Domain Architecture
+  ledNodes            Node[]           @relation("NodeHead")
+  delegatedNodes      Node[]           @relation("NodeDelegate")
+  createdNodes        Node[]           @relation("NodeCreatedBy")
+  modifiedNodes       Node[]           @relation("NodeModifiedBy")
+  assignedToNodes     Node[]           @relation("UserNodeAssignment")
+  assignedNodes       Node[]           @relation("NodeAssignee")
+  createdLinks        NodeLink[]       @relation("LinkCreatedBy")
+  nodeAuditLogs       NodeAuditLog[]   @relation("NodeAuditLogUser")
+  uploadedAttachments NodeAttachment[] @relation("AttachmentUploadedBy")
+  createdWorkingDocs  NodeWorkingDoc[] @relation("WorkingDocCreatedBy") // who created a node's living working doc
+  modifiedWorkingDocs NodeWorkingDoc[] @relation("WorkingDocModifiedBy") // who last modified a working doc
+  deletedAttachments  NodeAttachment[] @relation("AttachmentDeletedBy") // who soft-deleted an evidence record
+  legalHeldAttachments NodeAttachment[] @relation("AttachmentLegalHoldPlacedBy") // who placed an attachment legal hold
+  legalHeldNodes      Node[]           @relation("NodeLegalHoldPlacedBy") // who placed a node-level legal hold
+  destroyedEvidenceKeys EvidenceEncryptionKey[] @relation("EvidenceKeyDestroyedBy") // who executed a crypto-shred
+  acknowledgedQuarantines EvidenceQuarantine[]  @relation("QuarantineAckBy") // who acknowledged an integrity quarantine
+
+  // Scoped domain permissions
+  domainPermissions UserDomainPermission[]
+
+  // Domain governance seats this human holds (owner is always human)
+  ownedDomainPrincipals     DomainPrincipal[] @relation("DomainPrincipalHumanOwner")
+  secondaryDomainPrincipals DomainPrincipal[] @relation("DomainPrincipalHumanSecondary")
+  assignedDomainPrincipals  DomainPrincipal[] @relation("DomainPrincipalAssignedBy")
+
+  // Scoped module permissions
+  modulePermissions UserModulePermission[]
+
+  // Group documents uploaded by this user
+  uploadedGroupDocuments GroupDocument[] @relation("GroupDocumentUploadedBy")
+
+  // API Keys
+  apiKeys ApiKey[] @relation("UserApiKeys")
+
+  // Auth Codes (for cross-domain session handoff)
+  authCodes AuthCode[]
+
+  // Password Reset Tokens
+  passwordResetTokens PasswordResetToken[]
+
+  // Email Verification Tokens
+  emailVerificationTokens EmailVerificationToken[]
+
+  // OAuth (Google, Microsoft SSO)
+  oauthProvider   String? // 'google' or 'microsoft'
+  oauthProviderId String? // Unique ID from the OAuth provider
+
+  // User Preferences (table views, filters, etc.)
+  preferences UserPreference[]
+
+  // Account type and lock fields
+  accountType AccountType @default(STANDARD)
+  lockedAt    DateTime?
+  lockReason  String? // e.g. "Admin action"
+
+  // Proposals
+  createdProposals  Proposal[] @relation("ProposalCreatedBy")
+  reviewedProposals Proposal[] @relation("ProposalReviewedBy")
+
+  // OmniVault (ops.prisma) — principal relations
+  ownedAgents           Agent[]          @relation("AgentHumanOwner") // agents this human governs
+  floorStewardships     FloorSteward[]   @relation("UserFloorStewardships") // floor stewards
+  agentGrants           UserAgentGrant[] @relation("UserAgentGrants") // agents shared TO this human
+  nodeAuditLogsOnBehalf NodeAuditLog[]   @relation("NodeAuditLogOnBehalfOf") // accountable driver of agent writes
+
+  @@index([groupId])
+  @@index([email])
+  @@index([isPlatformStaff])
+  @@index([role])
+  @@index([employeeId])
+  @@index([departmentNodeId])
+  @@index([orgUnitScopeNodeId])
+  @@index([accountType])
+  @@index([statusValue])
+  @@index([managerId])
+
+  // Trigram indexes for the free-text search's person branches.
+  // Free-text search ORs across node columns AND head/assignee/delegate names; an OR is only
+  // index-served when EVERY branch is indexable, so leaving the person branches on a b-tree would
+  // have kept the whole predicate on a sequential scan and made the node-side indexes look useless.
+  // Declared here rather than left as raw SQL in the migration: an index Prisma does not know about
+  // is drift, and the next `migrate dev` would offer to drop it.
+  @@index([firstName(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_firstName_trgm_idx")
+  @@index([lastName(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_lastName_trgm_idx")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique // Deprecated: will be removed after migration
+  tokenHash String?  @unique // SHA-256 hash of the JWT refresh token
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([token])
+  @@index([tokenHash])
+}
+
+// A passkey (WebAuthn credential) bound to one user. Only the PUBLIC key is stored; the
+// secret stays in the device's authenticator (Windows Hello / TPM)..
+model WebAuthnCredential {
+  id             String    @id @default(cuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialId   String    @unique // base64url, as the authenticator reports it
+  publicKey      Bytes // COSE public key
+  counter        Int       @default(0) // signature counter; a regression means a cloned authenticator
+  transports     String[]
+  aaguid         String?
+  backupEligible Boolean   @default(false)
+  backupState    Boolean   @default(false)
+  label          String?
+  createdAt      DateTime  @default(now())
+  lastUsedAt     DateTime?
+  revokedAt      DateTime?
+
+  @@index([userId])
+}
+
+enum Role {
+  // Client Roles (all users belong to a group)
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+// Sensitivity clearance tiers for field-level visibility masking. Ordered LOW < MEDIUM < HIGH.
+enum NodeSensitivityTier {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum AccountType {
+  STANDARD // a regular user
+  DEMO // a trial account
+}
+
+// ============================================
+// USER DOMAIN PERMISSIONS (Scoped Access)
+// ============================================
+
+model UserDomainPermission {
+  id String @id @default(cuid())
+
+  // Which user
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Which domain
+  domainCode String // "ORG", "PROC", "ASST", "VNDR", etc.
+
+  // Permission level for this domain
+  role DomainRole @default(VIEWER)
+
+  // Tenant isolation
+  groupId String
+  group   Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  // Audit
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  grantedById String? // Who granted this permission
+
+  // Set only by floorGrantService.grantFloor, with the role it wrote. Any
+  // explicit write clears both, so revokeFloor removes only rows it wrote that are unchanged since.
+  viaFloor     Floor?
+  viaFloorRole DomainRole?
+
+  @@unique([userId, domainCode])
+  @@index([userId])
+  @@index([groupId])
+  @@index([domainCode])
+}
+
+enum DomainRole {
+  EDITOR // Can create, edit, archive nodes in this domain
+  VIEWER // Can only view nodes in this domain
+  NONE // No access to this domain (explicit denial)
+}
+
+// ============================================================================
+// API KEYS (For CLI and External Integrations)
+// ============================================================================
+
+enum ApiKeyAgentType {
+  NONE // Regular API key (existing behavior)
+  CUSTOM // Custom integration / script
+  CLAUDE // Anthropic Claude
+  CHATGPT // OpenAI ChatGPT
+  COPILOT // Microsoft Copilot
+  ZAPIER // Zapier automation
+  MAKE // Make (Integromat)
+  OTHER // Other agent
+}
+
+model ApiKey {
+  id String @id @default(cuid())
+
+  // Ownership
+  userId  String
+  user    User   @relation("UserApiKeys", fields: [userId], references: [id], onDelete: Cascade)
+  groupId String
+  group   Group  @relation("GroupApiKeys", fields: [groupId], references: [id], onDelete: Cascade)
+
+  // Key identification
+  name      String // User-friendly name, e.g., "My CLI Key"
+  keyHash   String // bcrypt hash of the actual API key
+  keyPrefix String // First 8 chars for identification (e.g., "omni_abc1")
+
+  // Permissions
+  scopes String[] // ["nodes:read", "nodes:write", "status:write"]
+
+  // Agent metadata
+  agentType   ApiKeyAgentType @default(NONE)
+  description String? // What the agent/integration does
+
+  // Status
+  isActive   Boolean   @default(true)
+  expiresAt  DateTime? // Optional expiration date
+  lastUsedAt DateTime? // Track last usage
+
+  // Audit
+  createdAt DateTime  @default(now())
+  revokedAt DateTime? // When the key was revoked (soft delete)
+
+  // Audit logs created via this API key
+  auditLogs NodeAuditLog[]
+
+  // Usage tracking
+  usageLogs  ApiKeyUsageLog[]
+  usageDaily ApiKeyUsageDaily[]
+
+  @@index([keyPrefix]) // For quick key lookup
+  @@index([userId])
+  @@index([groupId])
+  @@index([isActive])
+}
+
+enum ApiKeyScope {
+  NODES_READ // Can read nodes
+  NODES_WRITE // Can create/update/delete nodes
+  STATUS_WRITE // Can update node status
+  LINKS_READ // Can read node links
+  LINKS_WRITE // Can create/delete node links
+  AUDIT_READ // Can read audit logs
+  USERS_READ // Can list/get users
+  USERS_WRITE // Can create/update/deactivate users
+}
+
+// ============================================================================
+// GROUPS (Client Organizations)
+// ============================================================================
+
+model Group {
+  id               String  @id @default(cuid())
+  name             String
+  code             String  @unique
+  // Opaque per-tenant prefix for omnitrexId (Crockford base32, 5 chars, e.g. "7K2QX").
+  // Defense-in-depth: keeps IDs from leaking the human group `code`. Immutable after
+  // assignment; NOT used for auth/subdomain/routing. Nullable until backfilled, then minted
+  // on every group creation (see omnitrexIdService.mintOmnitrexIdPrefix).
+  omnitrexIdPrefix String? @unique
+  description      String?
+
+  // Contact
+  primaryContact String?
+  contactEmail   String?
+  contactPhone   String?
+
+  // Address (extended)
+  streetAddress String?
+  postalCode    String?
+  city          String?
+  country       String?
+
+  // Logo
+  logoUrl String?
+
+  // Legal Information
+  vatNumber          String?
+  registrationNumber String?
+  leiCode            String? // Legal Entity Identifier
+  jurisdiction       String?
+  regulatoryBody     String?
+  incorporationDate  DateTime?
+
+  // Parent Company (for subsidiaries)
+  isSubsidiary       Boolean @default(false)
+  parentCompanyName  String?
+  parentCompanyRegNo String?
+  parentRelationship String? // "Subsidiary", "Branch", "Division", etc.
+
+  // Company metadata
+  companySize String? // "1-10", "11-50", "51-200", "201-1000", "1000+"
+
+  // Employee ID customization
+  employeeIdLabel String @default("Employee ID")
+
+  // Status
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Users in this group
+  users User[]
+
+  // Layered Domain Architecture
+  domainConfigs          GroupDomainConfig[]
+  nodes                  Node[]
+  customFieldDefinitions CustomFieldDefinition[]
+
+  // User domain permissions for this group
+  userDomainPermissions UserDomainPermission[]
+
+  // Module system
+  moduleConfigs         GroupModuleConfig[]
+  userModulePermissions UserModulePermission[]
+
+  // Company Management (new)
+  legalRepresentatives GroupLegalRepresentative[]
+  documents            GroupDocument[]
+  // API Keys
+  apiKeys              ApiKey[]                   @relation("GroupApiKeys")
+
+  // Custom enum/field system
+  customEnumValues       CustomEnumValue[]
+  hiddenSystemEnumValues HiddenSystemEnumValue[]
+  customFields           CustomField[]
+
+  // Tenant settings (default OneDrive paths, branding, etc.)
+  settings Json? // { defaultPaths: { reports, templates }, branding: { accentColor, fontFamily } }
+
+  // Batch approval proposals
+  proposals Proposal[]
+
+  // Unified Status System
+  statusConfigs StatusConfig[]
+
+  // Risk scoring scales (versioned, never-migrate)
+  riskScoringScales RiskScoringScale[]
+
+  // Node Audit Logs (retained after node deletion)
+  nodeAuditLogs NodeAuditLog[]
+
+  // OmniVault (ops.prisma) — tenant scoping for agents + the two-lock tables
+  agents                 Agent[]                 @relation("GroupAgents")
+  agentDomainPermissions AgentDomainPermission[] @relation("GroupAgentDomainPerms")
+  userAgentGrants        UserAgentGrant[]        @relation("GroupUserAgentGrants")
+  floorStewards          FloorSteward[]          @relation("GroupFloorStewards")
+
+  // The tenant's domain governance seats (domain-scoped 2×2)
+  domainPrincipals DomainPrincipal[]
+
+  @@index([code])
+  @@index([isActive])
+}
+
+// ============================================================================
+// AUTH CODES (Cross-Domain Session Handoff)
+// ============================================================================
+
+model AuthCode {
+  id        String    @id @default(cuid())
+  code      String    @unique // Deprecated: will be removed after migration
+  codeHash  String?   @unique // SHA-256 hash of the auth code
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([code])
+  @@index([codeHash])
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// ============================================================================
+// PASSWORD RESET TOKENS
+// ============================================================================
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique // Hashed token for security
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime? // One-time use enforcement
+  createdAt DateTime  @default(now())
+
+  @@index([tokenHash])
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique // SHA-256 hashed token
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime // Token expires 24 hours after creation
+  usedAt    DateTime? // One-time use enforcement
+  createdAt DateTime  @default(now())
+
+  @@index([tokenHash])
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// ============================================================================
+// USER PREFERENCES (Table Settings, UI Preferences)
+// ============================================================================
+
+model UserPreference {
+  id String @id @default(cuid())
+
+  // Who owns this preference
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Preference scope
+  preferenceKey  String // e.g., "table-ASST-SYSA", "table-ORG-DEPT"
+  preferenceType PreferenceType @default(TABLE_VIEW)
+
+  // Preference data stored as JSON
+  data Json // { columnVisibility, columnOrder, columnWidths, etc. }
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, preferenceKey])
+  @@index([userId])
+  @@index([preferenceKey])
+}
+
+enum PreferenceType {
+  TABLE_VIEW // Column visibility, widths, order
+  FILTER_PRESET // Saved filter configurations
+  DASHBOARD // Dashboard layout preferences
+  GRAPH_VIEW // Central Command Viewer presets and settings
+}
+
+enum GroupDocumentCategory {
+  CONTRACT
+  AMENDMENT
+  NDA
+  SLA
+  POLICY
+  OTHER
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACTOR
+  INTERN
+  CONSULTANT
+}
+
+// ============================================================================
+// GROUP MANAGEMENT (Company Page)
+// ============================================================================
+
+model GroupLegalRepresentative {
+  id      String @id @default(cuid())
+  groupId String
+  group   Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  name      String
+  email     String?
+  phone     String?
+  role      String? // CEO, CFO, Legal Counsel, Board Member, etc.
+  isPrimary Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([groupId])
+}
+
+model GroupDocument {
+  id      String @id @default(cuid())
+  groupId String
+  group   Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  fileName    String
+  fileType    String
+  fileSize    Int
+  storagePath String
+  category    GroupDocumentCategory
+  description String?
+  expiryDate  DateTime?
+
+  // File encryption (Level 2)
+  encryptionMetadata Json? // { iv, authTag, wrappedDek, dekIv, dekAuthTag, provider, version }
+  isEncrypted        Boolean @default(false)
+
+  uploadedById String
+  uploadedBy   User   @relation("GroupDocumentUploadedBy", fields: [uploadedById], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@index([groupId])
+  @@index([uploadedById])
+  @@index([category])
+}
+
+// Golden Source: determines if this platform or an EXTERNAL system is source of truth
+enum GoldenSourceType {
+  OMNITREX // Source ID = the node ID (read-only, auto-generated)
+  EXTERNAL // Source ID is user-provided (editable)
+}
+
+// ============================================================================
+// AUDIT LOG (Admin Actions)
+// ============================================================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  groupId    String?
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String // e.g., "LOGIN", "CREATE_GROUP", "UPDATE_USER"
+  entityType String? // e.g., "Group", "User"
+  entityId   String? // ID of affected entity
+  details    Json? // Additional context
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  // Tamper-evidence forward hash-chain. Null on legacy rows; the chain
+  // starts at the first new entry (prevHash = "GENESIS"). entryHash = HMAC(key, prevHash|canonical).
+  // Chained per (groupId ?? "_system"). See services/auditChain.ts.
+  prevHash  String?
+  entryHash String?
+
+  // Monotonic insertion sequence (DB-assigned) — chain order/verify key. See auditChain.ts.
+  seq Int @default(autoincrement())
+
+  @@index([groupId])
+  @@index([userId])
+  @@index([action])
+  @@index([entityType])
+  @@index([createdAt])
+  @@index([groupId, seq])
+}
+
+// ============================================================================
+// LAYERED DOMAIN ARCHITECTURE
+// ============================================================================
+
+// ============================================
+// DOMAIN DEFINITIONS (Seeded)
+// ============================================
+
+model DomainDefinition {
+  id             String  @id @default(cuid())
+  code           String  @unique // "ORG", "PROC", "ASST", etc.
+  name           String // "Organization", "Processes", etc.
+  pluralName     String // "Organizations", "Processes", etc.
+  description    String?
+  icon           String? // Lucide icon name
+  sortOrder      Int     @default(0)
+  isHierarchical Boolean @default(true)
+  maxLayers      Int     @default(7)
+  isCore         Boolean @default(true) // core-defined vs custom
+  isActive       Boolean @default(true)
+  // The floor this domain sits on. NOT NULL, no default:
+  // every writer states it, so a re-seed can never reset the agent wall. It governs the AGENT floor
+  // wall (permissionService.domainFloor) and the nav grouping; the human private-floor node wall
+  // (node/privateFloor.ts, the ORG subtree) is a separate mechanism.
+  floor          Floor
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Predefined layers
+  layerDefinitions LayerDefinition[]
+
+  // Client configurations
+  groupDomainConfigs GroupDomainConfig[]
+
+  // Templates
+  templates DomainTemplate[]
+
+  // The governance seats held for this domain, per tenant
+  domainPrincipals DomainPrincipal[]
+
+  // sortOrder is CONSTRAINED unique within a floor: with duplicates the nav reads an arbitrary
+  // order, and the next domain could silently collide inside its floor.
+  // Scoped by floor (not global) because each floor numbers itself.
+  @@unique([floor, sortOrder])
+}
+
+model LayerDefinition {
+  id       String           @id @default(cuid())
+  domainId String
+  domain   DomainDefinition @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  level         Int // 1, 2, 3, ... 7
+  code          String // "REGN", "ENTY", "DEPT", etc.
+  singularLabel String // "Region", "Entity", etc.
+  pluralLabel   String // "Regions", "Entities", etc.
+  headLabel     String // "Region Head", "Entity Head", etc.
+  description   String?
+
+  extensionType ExtensionType? // Which extension this layer uses
+
+  recommendedFor CompanySize[] // SME, CORPORATE, ENTERPRISE
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([domainId, level])
+  @@unique([domainId, code])
+}
+
+// ============================================
+// TEMPLATES
+// ============================================
+
+model DomainTemplate {
+  id       String           @id @default(cuid())
+  domainId String
+  domain   DomainDefinition @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  name        String // "Enterprise", "SME", etc.
+  description String?
+
+  recommendedForSize     CompanySize[]
+  recommendedForIndustry String[]
+
+  // JSON array of layer configurations
+  layerConfig Json // TemplateLayer[]
+
+  sortOrder Int     @default(0)
+  isActive  Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([domainId, name])
+}
+
+// ============================================
+// CLIENT CONFIGURATION
+// ============================================
+
+model GroupDomainConfig {
+  id       String           @id @default(cuid())
+  groupId  String
+  group    Group            @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  domainId String
+  domain   DomainDefinition @relation(fields: [domainId], references: [id])
+
+  isEnabled   Boolean @default(true)
+  customLabel String? // Override domain name
+  sortOrder   Int     @default(0)
+
+  // Golden Source: internal = sourceId auto-set to omnitrexId, EXTERNAL = user provides sourceId
+  goldenSource GoldenSourceType @default(EXTERNAL)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Configured layers
+  layerConfigs GroupLayerConfig[]
+
+  @@unique([groupId, domainId])
+  @@index([domainId])
+}
+
+model GroupLayerConfig {
+  id                  String            @id @default(cuid())
+  groupDomainConfigId String
+  groupDomainConfig   GroupDomainConfig @relation(fields: [groupDomainConfigId], references: [id], onDelete: Cascade)
+
+  level         Int // 1-7
+  code          String // IMMUTABLE - e.g., "REGN"
+  singularLabel String // Mutable - e.g., "Business Unit"
+  pluralLabel   String // Mutable - e.g., "Business Units"
+  headLabel     String // Mutable - e.g., "BU Lead"
+
+  extensionType ExtensionType? // Which extension
+
+  isEnabled Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Nodes in this layer
+  nodes Node[]
+
+  // Custom field definitions for this layer
+  customFieldDefinitions CustomFieldDefinition[]
+
+  // Unified Status System
+  statusConfigs StatusConfig[]
+
+  // Note: Level uniqueness removed - levels are fixed from LayerDefinition and can have gaps
+  @@unique([groupDomainConfigId, code])
+  @@index([groupDomainConfigId, level])
+}
+
+// ============================================================================
+// DOMAIN PRINCIPALS (the domain-scoped 2×2 governance seat)
+// ============================================================================
+// One row per (tenant, domain): the four governance seats for a whole domain within a tenant, the
+// domain-scoped analogue of the node-level 2×2 (Node.headId/delegateId/agentAssigneeId/agentSecondaryId).
+// This is a distinct concern from GroupDomainConfig (display config, disposable/CASCADE) and from the
+// RBAC grant tables (AgentDomainPermission/UserDomainPermission = capability, not accountability).
+//
+// Invariants: "owner is ALWAYS human" is STRUCTURAL — humanOwnerId is a NOT-NULL FK to User; agents
+// live in the separate Agent table, so the type system forbids an agent-owner. agenticPrimaryId is a
+// NOT-NULL FK to Agent (a domain is always assigned a primary, even a not-yet-live chief). "primary ∈ the
+// Council chiefs" and "secondary ∈ the primary's direct reports" are role/data facts, enforced in the
+// single-writer DomainPrincipalService (they are not expressible as a CHECK), fail-closed.
+//
+// pendingPrimary is DERIVED, never stored: a domain reads as `governed` iff humanOwnerId is set (always
+// true) AND the joined agenticPrimary.status = 'live'; `pendingPrimary` = primary.status <> 'live'. It
+// resolves drift-free the instant a chief flips to live via the lifecycle two-lock — zero extra write.
+model DomainPrincipal {
+  id String @id @default(cuid())
+
+  // Tenant + domain scope. Group deletion removes its seats (CASCADE); a domain cannot be deleted while
+  // it holds a governance seat (RESTRICT — matches GroupDomainConfig's referential style for domainId).
+  groupId  String
+  group    Group            @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  domainId String
+  domain   DomainDefinition @relation(fields: [domainId], references: [id], onDelete: Restrict)
+
+  // HUMAN_OWNER — the sole accountable human. Mandatory; RESTRICT so you can't orphan a governed
+  // domain by deleting the principal (fail-closed).
+  humanOwnerId String
+  humanOwner   User   @relation("DomainPrincipalHumanOwner", fields: [humanOwnerId], references: [id], onDelete: Restrict)
+
+  // AGENTIC_PRIMARY — the primary working chief-agent (acts, never owns). Optional,
+  // so a fresh install can seat every domain with its owner alone; chief-only when set. RESTRICT.
+  agenticPrimaryId String?
+  agenticPrimary   Agent?  @relation("DomainPrincipalAgenticPrimary", fields: [agenticPrimaryId], references: [id], onDelete: Restrict)
+
+  // HUMAN_SECONDARY — optional backup/delegate human. SET NULL on delete (the seat empties, never orphans).
+  humanSecondaryId String?
+  humanSecondary   User?   @relation("DomainPrincipalHumanSecondary", fields: [humanSecondaryId], references: [id], onDelete: SetNull)
+
+  // AGENTIC_SECONDARY — optional backup agent; MUST be one of the primary's direct reports (service). SET NULL.
+  agenticSecondaryId String?
+  agenticSecondary   Agent?  @relation("DomainPrincipalAgenticSecondary", fields: [agenticSecondaryId], references: [id], onDelete: SetNull)
+
+  // Provenance — who seated it (supports a future per-seat two-lock). SET NULL if that user is deleted.
+  assignedById String?
+  assignedBy   User?   @relation("DomainPrincipalAssignedBy", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  // WHY this seat holds these principals — the seat's own justification, carried on the live record so the
+  // reason and the seat cannot drift apart.
+  // Nullable: most domains have no recorded reason and MUST read null rather than an invented one.
+  // rationaleUpdatedAt is the anti-rot signal — stamped only when the text actually CHANGES, so a rationale
+  // older than the seat's updatedAt is a stale reason. Never queried by → no index, no FK.
+  rationale          String?
+  rationaleUpdatedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([groupId, domainId])
+  @@index([groupId])
+  @@index([domainId])
+  @@index([humanOwnerId])
+  @@index([agenticPrimaryId])
+  @@index([humanSecondaryId])
+  @@index([agenticSecondaryId])
+  @@index([assignedById])
+}
+
+// ============================================
+// NODES (Universal Data Model)
+// ============================================
+
+model Node {
+  id         String @id @default(cuid())
+  omnitrexId String @unique // {GROUP}-{LAYER}-{SEQ} - IMMUTABLE
+
+  // Configuration reference
+  groupLayerConfigId String
+  groupLayerConfig   GroupLayerConfig @relation(fields: [groupLayerConfigId], references: [id])
+
+  // Denormalized for query performance
+  groupId    String
+  group      Group   @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  domainCode String // "ORG", "PROC", etc.
+  layerLevel Int // 1-7
+  layerCode  String? // "DEPT", "RISK", etc. - denormalized from GroupLayerConfig.code
+
+  // Hierarchy
+  parentId String?
+  parent   Node?   @relation("NodeHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children Node[]  @relation("NodeHierarchy")
+
+  // Core fields
+  name         String
+  sourceId     String // Client's external ID - MANDATORY
+  sourceSystem String? // Which system the node originated from (e.g., "SAP", "ServiceNow")
+  description  String?
+  notes        String?
+
+  // Encrypted companion columns (Level 2 encryption)
+  descriptionEncrypted Json?
+  notesEncrypted       Json?
+
+  // Geographic region (optional - allows filtering by geography)
+  region String? // e.g., "EMEA", "APAC", "Americas", custom
+
+  // Link to organisational unit (mandatory for non-ORG nodes, self-reference for ORG nodes)
+  // Nullable at DB level to allow ORG node self-reference creation; enforced in application code
+  orgUnitNodeId  String?
+  orgUnit        Node?   @relation("NodeOrgUnit", fields: [orgUnitNodeId], references: [id], onDelete: SetNull)
+  orgUnitMembers Node[]  @relation("NodeOrgUnit")
+
+  // Head/Responsible person
+  headId String?
+  head   User?   @relation("NodeHead", fields: [headId], references: [id], onDelete: SetNull)
+
+  // Assignee (universal assignee, separate from head)
+  assigneeId String?
+  assignee   User?   @relation("NodeAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  // Delegate (optional second responsible person)
+  delegateId String?
+  delegate   User?   @relation("NodeDelegate", fields: [delegateId], references: [id], onDelete: SetNull)
+
+  // OmniVault owner/secondary model. The HUMAN side carries accountability and stays User-only:
+  //   headId = HUMAN_OWNER (sole accountable), delegateId = HUMAN_SECONDARY (backup/delegate/cover).
+  // The AGENTIC side ACTS but NEVER owns — an agent may never be set as owner (schema + PermissionService).
+  // AGENTIC_PRIMARY — the primary working agent responsible for this node's task.
+  agentAssigneeId String?
+  agentAssignee   Agent?  @relation("NodeAgentAssignee", fields: [agentAssigneeId], references: [id], onDelete: SetNull)
+  // AGENTIC_SECONDARY — the backup/second agent (scalability + legibility: "which agents own which tasks").
+  agentSecondaryId String?
+  agentSecondary   Agent?  @relation("NodeAgentSecondary", fields: [agentSecondaryId], references: [id], onDelete: SetNull)
+
+  // Status — unified single source of truth
+  statusValue String? // Domain-specific status, validated against StatusConfig per layer
+  isActive    Boolean @default(true)
+
+  // Evidence lifecycle — MANDATORY governance-classification home (base Node, not the optional
+  // NodeDataInfo satellite: an optional satellite means a node can exist with NO class +
+  // NO PII flag). NOT NULL with defaults, enforced by migration.
+  // recordClass lives on the NODE (its governing nature), not per-attachment — attachments
+  //   are uniformly immutable records, differentiated by version/supersede lineage, not by class.
+  // Defaults are the SAFE direction: RECORD = immutable/promotable
+  //   (never silently editable), INTERNAL = conservative-not-public, UNKNOWN = honestly-not-assessed.
+  //   A new node can never be NULL; the defaults do not replace conscious classification at creation.
+  recordClass NodeRecordClass @default(RECORD) // CONTROLLED_DOCUMENT vs RECORD (clause 7.5 vs A.5.33) — NOT NULL
+  // A.5.12 information-classification + tri-state PII on the base Node (real NOT-NULL
+  //   enforcement + no join on every worklist/filter query). Reuses NodeDataClassification enum.
+  informationClassification NodeDataClassification @default(INTERNAL) // A.5.12 hand-set sensitivity (NOT computed criticality) — NOT NULL
+  piiPresence               PiiPresence @default(UNKNOWN) // tri-state: UNKNOWN (transition) → NONE / PRESENT — NOT NULL
+
+  // === NODE RATING MODEL ===
+  // Promotes the rating axes to the base Node so every worklist/report queries them without a
+  // satellite join (same rationale as informationClassification/piiPresence above). PURELY
+  // ADDITIVE: the satellite mirrors (NodeAssetInfo.criticality, NodeProcessInfo.criticality/legalBasis/
+  // specialCategoryTypes) STAY as deprecated back-compat mirrors.
+  //
+  // Criticality — static business impact if the node stops (ALL classes). Base-Node = source of truth.
+  criticality NodeCriticality @default(MEDIUM)
+  //
+  // PII sensitivity — lawful basis / special category live here so they have a home off Process.
+  //   App-enforced conditional invariant: piiPresence = PRESENT ⇒ lawfulBasis set; specialCategory = true
+  //   ⇒ piiPresence = PRESENT AND specialCategoryTypes non-empty. Reuses existing enums (ZERO new enums).
+  lawfulBasis          NodeLegalBasis? // GDPR Art.6 — REQUIRED (app) when piiPresence = PRESENT
+  specialCategory      Boolean @default(false) // Art.9/10 special-category present?
+  specialCategoryTypes Json? // NodeSpecialCategoryType[] — REQUIRED (app) when specialCategory = true
+  //
+  // Priority — dynamic "how much attention NOW", orthogonal to criticality. priorityComputed is
+  //   DERIVED + cached (recomputed by a job); priorityOverride is the human-only, reason-required,
+  //   audited escape hatch. Effective priority = priorityOverride ?? priorityComputed (in app code).
+  priorityComputed       NodePriority  @default(MEDIUM) // derived + cached
+  priorityOverride       NodePriority? // manual override; wins when set
+  priorityOverrideReason String?
+  priorityOverrideById   String? // User id who set the override
+  priorityOverrideAt     DateTime?
+
+  // NODE-LEVEL legal hold (legal hold is also placeable at node granularity).
+  // Minimal boolean mirror of the attachment-level hold: while set, the disposition sweep MUST NOT
+  // dispose ANY evidence under this node (hold cascades to the record set the node governs). This is
+  // the SAFE, unblock-the-sweep path. A dedicated `NodeLegalHold` junction table (holds over
+  // query-defined node SETS + overlapping concurrent matters) is the RECOMMENDED
+  // follow-up. Same conditional invariant
+  // as the attachment (held ⇒ reason+placedBy+placedAt), app-enforced.
+  legalHold           Boolean   @default(false)
+  legalHoldReason     String?
+  legalHoldPlacedById String?
+  legalHoldPlacedBy   User?     @relation("NodeLegalHoldPlacedBy", fields: [legalHoldPlacedById], references: [id], onDelete: SetNull)
+  legalHoldPlacedAt   DateTime?
+
+  // Audit
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  createdById  String
+  createdBy    User     @relation("NodeCreatedBy", fields: [createdById], references: [id])
+  modifiedById String
+  modifiedBy   User     @relation("NodeModifiedBy", fields: [modifiedById], references: [id])
+
+  // Extensions (1:1 optional)
+  nodeLegalEntityInfo   NodeLegalEntityInfo?
+  nodeProcessInfo       NodeProcessInfo?
+  nodeAssetInfo         NodeAssetInfo?
+  nodeVendorInfo        NodeVendorInfo?
+  nodeRiskInfo          NodeRiskInfo?
+  nodeControlInfo       NodeControlInfo?
+  nodeIncidentInfo      NodeIncidentInfo?
+  nodeAuditInfo         NodeAuditInfo?
+  nodeProjectInfo       NodeProjectInfo?
+  nodeTrainingInfo      NodeTrainingInfo?
+  nodePolicyInfo        NodePolicyInfo?
+  nodeDataInfo          NodeDataInfo?
+  nodeCustomerInfo      NodeCustomerInfo?
+  nodePortfolioInfo     NodePortfolioInfo?
+  nodeReportInfo        NodeReportInfo?
+  nodeProductInfo       NodeProductInfo?
+  nodeFindingInfo       NodeFindingInfo?
+  nodeIndicatorInfo     NodeIndicatorInfo?
+
+  // Custom field values
+  customFieldValues     CustomFieldValue[]
+  customFieldNodeValues CustomFieldNodeValue[]
+
+  // Cross-domain links
+  linksAsA NodeLink[] @relation("LinkSource")
+  linksAsB NodeLink[] @relation("LinkTarget")
+
+  // Users assigned to this node
+  assignedUsers User[] @relation("UserNodeAssignment")
+
+  // Users scoped to this org unit
+  scopedUsers User[] @relation("UserOrgUnitScope")
+
+  // Audit trail
+  auditLogs NodeAuditLog[]
+
+  // Attachments
+  attachments NodeAttachment[]
+
+  // The single mutable living working document for this node (≤1). Only meaningful
+  // when recordClass = CONTROLLED_DOCUMENT; the immutable evidence half stays in NodeAttachment.
+  workingDoc NodeWorkingDoc?
+
+  // The derived full-text document (name + description + notes + working-doc body). A search
+  // artefact, never content — maintained by database triggers, never by application code.
+  searchDocument NodeSearchDocument?
+
+  // Ops / agent-registry link (ops.prisma) — agents linked to this GRC node.
+  agents Agent[] @relation("AgentGrc")
+
+  // OmniVault: supplier API-key accounts governed by this VNDR node — the node-graph
+  // home for encrypted keys. See NodeSupplierAccount.
+  supplierAccounts NodeSupplierAccount[]
+
+  @@index([groupId])
+  @@index([groupLayerConfigId])
+  @@index([domainCode])
+  @@index([layerLevel])
+  @@index([layerCode])
+  @@index([parentId])
+  @@index([statusValue])
+  @@index([isActive])
+  @@index([name])
+  @@index([sourceId])
+  @@index([sourceSystem])
+  @@index([assigneeId])
+  @@index([delegateId])
+  @@index([orgUnitNodeId])
+  @@index([groupId, domainCode, statusValue])
+  @@index([headId])
+  @@index([createdById])
+  @@index([modifiedById])
+  @@index([agentAssigneeId])
+  @@index([agentSecondaryId])
+  @@index([legalHold]) // disposition sweep must cheaply find node-held records
+  @@index([legalHoldPlacedById])
+
+  // === TRIGRAM INDEXES FOR FREE-TEXT SEARCH ===
+  // Every index above is a b-tree on a scalar, and a b-tree cannot serve `ILIKE '%term%'` — the
+  // leading wildcard leaves it nothing to seek on: on a large tree a rare term falls to a sequential
+  // scan that reads every row to find one.
+  //
+  // One index per branch of the search OR, deliberately: Postgres can BitmapOr several GIN indexes,
+  // but only if EVERY branch is indexable. One uncovered branch sends the whole predicate back to a
+  // sequential scan — which is why omnitrexId and sourceId are here despite already carrying b-trees
+  // for their exact-match use. The b-trees stay; they serve equality and ordering, which GIN does not.
+  //
+  // ⚠ Trigram indexes cannot serve terms shorter than 3 characters — there is no full trigram to
+  // look up — so 1- and 2-character searches still scan. That is a property of the technique, not a
+  // gap in these indexes.
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "Node_name_trgm_idx")
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "Node_description_trgm_idx")
+  @@index([omnitrexId(ops: raw("gin_trgm_ops"))], type: Gin, map: "Node_omnitrexId_trgm_idx")
+  @@index([sourceId(ops: raw("gin_trgm_ops"))], type: Gin, map: "Node_sourceId_trgm_idx")
+}
+
+// ============================================
+// CROSS-DOMAIN LINKS
+// ============================================
+
+// Typed/directed node relationships. Direction is source -> target.
+// RELATES_TO is the neutral default (existing untyped links backfill to it). The 13 semantic
+// types drive lineage traversal (BCBS239), INDICATOR/FINDING wiring, and compensating controls.
+enum NodeLinkType {
+  RELATES_TO // neutral / legacy untyped (default)
+  CONSUMES // source consumes target (e.g. process consumes data)
+  PRODUCES // source produces target
+  DERIVES_FROM // source derived from target (lineage)
+  AGGREGATES // source aggregates target
+  PRESENTED_IN // source presented in target (e.g. indicator in report)
+  MONITORS // source monitors target (e.g. indicator monitors risk)
+  RUNS_ON // source runs on target (e.g. process runs on asset)
+  COMPENSATES // source compensates for target (compensating control)
+  RAISED_BY // source raised by target (e.g. finding raised by audit)
+  AFFECTS // source affects target
+  ESCALATES_TO // source escalates to target
+  FED_BY // source fed by target (data feed)
+  STORED_IN // source stored in target
+  GOVERNS // source (PLCY/CTRL) governs target (category-targeted governance binding, inherited down the parentId hierarchy)
+  COMPUTED_BY // source (indicator) is computed by target (a calculation asset or model)
+}
+
+model NodeLink {
+  id String @id @default(cuid())
+
+  sourceNodeId String
+  sourceNode   Node   @relation("LinkSource", fields: [sourceNodeId], references: [id], onDelete: Cascade)
+
+  targetNodeId String
+  targetNode   Node   @relation("LinkTarget", fields: [targetNodeId], references: [id], onDelete: Cascade)
+
+  // Typed/directed link. Default keeps existing rows valid on column add.
+  linkType NodeLinkType @default(RELATES_TO)
+
+  notes String?
+
+  // ORDER AS DATA. The order of a control's test steps or of a report's sections
+  // is a fact about the edge, not about the target's name — an order kept in filenames
+  // ("03_scope.pdf") is lost the moment a file is renamed. Nullable: every existing link
+  // and every unordered relation (RELATES_TO, PRESENTED_IN) legitimately has no ordinal. Not
+  // unique per source: two AGGREGATES edges may tie, and refusing a tie at the DB would block the
+  // ordinary "insert an item between 2 and 3" edit. A reader that takes MAX(ordinal) over the
+  // AGGREGATES edges treats a tie at the top as its own failure, not a crash.
+  ordinal Int?
+
+  createdAt   DateTime @default(now())
+  createdById String
+  createdBy   User     @relation("LinkCreatedBy", fields: [createdById], references: [id])
+
+  // Widened from [sourceNodeId, targetNodeId]: a pair may now hold multiple typed links,
+  // but not two of the same type/direction.
+  @@unique([sourceNodeId, targetNodeId, linkType])
+  @@index([sourceNodeId, ordinal]) // the ordered children, read in order, per source
+  @@index([sourceNodeId])
+  @@index([targetNodeId])
+  @@index([linkType])
+  @@index([createdById])
+}
+
+// ============================================
+// NODE AUDIT LOG
+// ============================================
+
+model NodeAuditLog {
+  id String @id @default(cuid())
+
+  // Which node was changed (nullable — audit survives node deletion)
+  nodeId String?
+  node   Node?   @relation(fields: [nodeId], references: [id], onDelete: SetNull)
+
+  // Tenant context (retained even when node is deleted)
+  groupId String
+  group   Group  @relation(fields: [groupId], references: [id])
+
+  // Who made the change. For an agent-authored write this is the human on whose behalf the
+  // agent acted (accountable driver); for a direct human write it is that human.
+  userId String
+  user   User   @relation("NodeAuditLogUser", fields: [userId], references: [id])
+
+  // OmniVault dual-principal provenance (nullable; folded into the HMAC chain when set).
+  // agentId = the acting agent (authorship); onBehalfOfUserId = the accountable human.
+  // Both are soft refs (SetNull) — provenance is never erased, only detached on principal deletion.
+  agentId          String?
+  agent            Agent?  @relation("NodeAuditLogAgent", fields: [agentId], references: [id], onDelete: SetNull)
+  onBehalfOfUserId String?
+  onBehalfOfUser   User?   @relation("NodeAuditLogOnBehalfOf", fields: [onBehalfOfUserId], references: [id], onDelete: SetNull)
+
+  // Which API key was used (null = Web UI session)
+  apiKeyId String?
+  apiKey   ApiKey? @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+
+  // What happened
+  action    NodeAuditAction
+  fieldName String? // Which field changed (null for CREATE/ARCHIVE)
+  oldValue  String? // Previous value as JSON string
+  newValue  String? // New value as JSON string
+
+  // Encrypted companion columns (Level 2 encryption)
+  oldValueEncrypted Json?
+  newValueEncrypted Json?
+
+  // When it happened
+  createdAt DateTime @default(now())
+
+  // Context
+  ipAddress String?
+  userAgent String?
+
+  // AI provenance
+  aiGenerated Boolean @default(false)
+  aiModel     String?
+  aiSessionId String?
+
+  // Evidence engine — the PLAINTEXT content hash anchored as a CANONICAL chain field (not just the
+  // human-readable newValue blob). Set on evidence rows (ATTACHED/CHECKIN/SUPERSEDE); null everywhere
+  // else. Folded into nodeAuditPayload() with the same OMIT-WHEN-NULL discipline as the dual principals,
+  // so every non-evidence row stays byte-identical and a pre-existing chain still verifies.
+  // The hash is over plaintext → it survives key-rotation and is the root-of-trust for verify-on-read.
+  contentSha256 String?
+
+  // Tamper-evidence forward hash-chain. Null on legacy rows; chain starts at
+  // the first new entry (prevHash = "GENESIS"). entryHash = HMAC(key, prevHash|canonical).
+  // Chained per groupId. See services/auditChain.ts.
+  prevHash  String?
+  entryHash String?
+
+  // Monotonic insertion sequence (DB-assigned). The chain is ordered + verified by
+  // `seq`, not (createdAt, id): createdAt is set pre-insert in JS and cuid is not
+  // insertion-monotonic, so neither is faithful to commit order. See auditChain.ts.
+  seq Int @default(autoincrement())
+
+  @@index([nodeId])
+  @@index([groupId])
+  @@index([userId])
+  @@index([apiKeyId])
+  @@index([action])
+  @@index([createdAt])
+  @@index([aiGenerated])
+  @@index([groupId, seq])
+  @@index([agentId])
+  @@index([onBehalfOfUserId])
+}
+
+// ============================================
+// NODE ATTACHMENTS
+// ============================================
+
+model NodeAttachment {
+  id String @id @default(cuid())
+
+  // Which node this is attached to
+  // onDelete: Restrict — deleting a node must NOT cascade-destroy its evidence.
+  nodeId String
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+
+  // File metadata
+  fileName    String // Original filename
+  fileType    String // MIME type (e.g., "application/pdf")
+  // BigInt, not Int. A 32-bit signed column caps at 2_147_483_647 bytes
+  // (2.0 GiB), which one large file can reach; the failure mode of an overflow
+  // here is a WRONG size silently recorded against an immutable evidence row, which is the one
+  // thing this table may not do. NOTE: the attachment
+  // LANE still caps at 10 MB and is still the wrong home for large files (the evidence
+  // invariant) — this column is wide so the number is honest wherever a large file lands,
+  // not as permission to push bytes through here.
+  fileSize    BigInt // Size in bytes
+  storagePath String // Path in storage (local or cloud)
+
+  // Categorization
+  category    AttachmentCategory @default(DOCUMENT)
+  description String?
+
+  // File encryption (Level 2)
+  encryptionMetadata Json? // { iv, authTag, wrappedDek, dekIv, dekAuthTag, provider, version }
+  isEncrypted        Boolean @default(false)
+
+  // Evidence lifecycle — plaintext content hash + soft-delete tombstone (bytes never destroyed)
+  contentSha256 String?   // sha256 of the PLAINTEXT content, captured at ingest (before any encryption)
+  // The INDEXED content-address. contentSha256 holds the hash but
+  // carries no index, so "do we already hold these bytes?" would be a sequential scan over every
+  // attachment in the estate — the exact question a content-addressed media plane asks on
+  // every ingest. A second column rather than an index on contentSha256 because that column is a
+  // chain-anchored evidence field (auditChain/verify-on-read read it); this one is the lookup key
+  // touching the anchored value. Backfilled from contentSha256 by migration.
+  sha256        String?
+  deletedAt     DateTime? // soft-delete tombstone; evidence bytes are retained for audit/restore
+  deletedById   String?   // who soft-deleted (typed User relation, below)
+  deletedBy     User?     @relation("AttachmentDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull) // a typed User relation, not a bare String
+
+  // Evidence lifecycle — supersede/version chain (version lives as DATA columns, never filenames).
+  // Supersede, never overwrite: a new version is a NEW immutable record; the prior row is retained and
+  // stamped supersededById → (the newer record) + validTo. RECORD-class supersession is not
+  // self-approvable (anti-burial control, enforced at the app/two-lock layer, not here).
+  // Default 1. Without a default a row reads "no
+  // version" unless every writer remembers to set one. 1 = original is the chain's own
+  // definition, so it is the honest default and the honest backfill for a NULL.
+  version        Int?      @default(1) // monotonically increasing per (nodeId) supersession chain; 1 = original
+  supersededById String?   // FK → the NEWER NodeAttachment that supersedes THIS row (null = current/live)
+  supersededBy   NodeAttachment?  @relation("AttachmentSupersession", fields: [supersededById], references: [id], onDelete: SetNull)
+  supersedes     NodeAttachment[] @relation("AttachmentSupersession") // the prior row(s) this record supersedes
+  validFrom      DateTime? // when this version became the effective/current evidence
+  validTo        DateTime? // when this version was superseded (null = still current)
+
+  // ── Records / retention / legal-hold / disposition ────────────────────────────────────────────
+  // The DATA layer of the immutable-evidence engine. Retention drives the disposition sweep;
+  // legal hold BLOCKS purge (GDPR 5(1)(e) + A.5.33); disposition = review-queue-then-act (never
+  // silent auto-destroy); crypto-shred reconciles immutability with GDPR Art.17 by
+  // destroying a per-record key, not the WORM bytes.
+
+  // Retention window. Type = INTEGER DAYS (not Postgres interval) — deliberate:
+  //   • Prisma has no first-class Interval scalar (would need Unsupported("interval"), which is
+  //     NOT usable in Prisma Client where-filters → a hard blocker for the disposition sweep query).
+  //   • Integer days is unambiguous (Postgres `interval '1 month'` is calendar-variable), indexable,
+  //     and trivially arithmetic for `retentionUntil = validFrom + retentionMin days`.
+  //   • Same ethos as the version chain above: lifecycle facts live as DATA columns, not opaque/derived types.
+  // VALUES are per-recordClass and compliance-meaningful → sourced from the retention policy at freeze
+  // time; NOT guessed here.
+  retentionMin   Int       // minimum retention, in DAYS from validFrom (policy floor; RECORD-class must keep ≥ this). NOT NULL.
+  retentionMax   Int?      // maximum retention, in DAYS from validFrom (GDPR storage-limitation ceiling; null = no ceiling / kept under legal basis)
+  retentionUntil DateTime? // DERIVED + denormalized at freeze (= validFrom + retentionMin days); the actual sweep key (indexed). Recomputed if validFrom/retentionMin change.
+  retentionBasis RetentionBasis? // WHY this record is retained (drives which regime governs disposition)
+
+  // Legal hold (attachment granularity). While held, the disposition sweep MUST skip this record —
+  // legal hold overrides retentionMax (a purge-due record under hold is NOT purged). Conditional
+  // invariant (held ⇒ reason+placedBy+placedAt) is enforced by the app's atomic legal-hold action;
+  // a DB CHECK would be an optional hardening on top.
+  legalHold          Boolean   @default(false) // safe default (mandatory-with-default so attach never breaks)
+  legalHoldReason    String?   // required when legalHold = true (the matter / basis)
+  legalHoldPlacedById String?  // who placed the hold (typed User relation)
+  legalHoldPlacedBy   User?    @relation("AttachmentLegalHoldPlacedBy", fields: [legalHoldPlacedById], references: [id], onDelete: SetNull)
+  legalHoldPlacedAt  DateTime? // when the hold was placed
+
+  // Disposition lifecycle. Review-queue, NOT auto-destroy: retention expiry moves a record to
+  // REVIEW_DUE (a human/two-lock queue), never straight to destruction. Terminal states
+  // (CRYPTO_SHREDDED / DESTROYED) are reached only via the gated disposition action.
+  dispositionState  DispositionState  @default(ACTIVE) // safe default (mandatory-with-default; attach never breaks)
+  disposedAt        DateTime?         // when a terminal disposition (archive/shred/destruction) was executed
+  dispositionMethod DispositionMethod? // how it was disposed (null until disposed)
+  erasureRequestedAt DateTime?        // GDPR Art.17 erasure request timestamp (routes to crypto-shred; distinct from retention expiry)
+
+  // Crypto-shred DEK reference. The per-record DEK lives in the
+  // DEDICATED registry table EvidenceEncryptionKey (a row whose wrapped-key material we DESTROY to shred),
+  // NOT inline on this append-only row — so crypto-shred never UPDATEs the immutable attachment. This FK
+  // points at that key row (== EvidenceEncryptionKey.id). onDelete: SetNull — the key row is never hard-
+  // deleted (shred destroys its MATERIAL, keeping the row for the destruction audit), so this rarely fires.
+  perRecordKeyId String? @unique // FK → EvidenceEncryptionKey.id (the destroyable per-record DEK)
+  perRecordKey   EvidenceEncryptionKey? @relation("AttachmentPerRecordKey", fields: [perRecordKeyId], references: [id], onDelete: SetNull)
+
+  // Back-relations: the key that names THIS attachment as its owner, and the integrity-quarantine
+  // record if verify-on-read ever caught a plaintext-hash mismatch on this file.
+  evidenceKey EvidenceEncryptionKey? @relation("EvidenceKeyAttachment")
+  quarantine  EvidenceQuarantine?    @relation("AttachmentQuarantine")
+
+  // Derived-render companion (deferred feature — schema only). A print-to-PDF/PDF-A render of THIS
+  // record is itself an immutable attachment with isDerivedRender=true + renderOfAttachmentId → this row.
+  isDerivedRender      Boolean @default(false)
+  renderOfAttachmentId String?
+  renderOf             NodeAttachment?  @relation("AttachmentRender", fields: [renderOfAttachmentId], references: [id], onDelete: SetNull)
+  renders              NodeAttachment[] @relation("AttachmentRender")
+
+  // Back-relation: the working doc(s) whose last promoted/frozen snapshot is THIS attachment.
+  frozenForWorkingDocs NodeWorkingDoc[] @relation("WorkingDocFrozen")
+
+  // Audit
+  uploadedById String
+  uploadedBy   User     @relation("AttachmentUploadedBy", fields: [uploadedById], references: [id])
+  createdAt    DateTime @default(now())
+
+  @@index([nodeId])
+  @@index([uploadedById])
+  @@index([category])
+  @@index([createdAt])
+  @@index([supersededById])
+  @@index([deletedById])
+  @@index([legalHoldPlacedById])
+  @@index([retentionUntil]) // disposition sweep: find records whose retention has expired
+  @@index([dispositionState]) // disposition sweep: find REVIEW_DUE / ACTIVE records
+  @@index([legalHold]) // sweep must cheaply exclude held records
+  @@index([renderOfAttachmentId]) // find the render(s) of a record
+  @@index([sha256]) // "do we already hold these bytes?" in one index hit
+}
+
+enum AttachmentCategory {
+  DOCUMENT // General documents
+  EVIDENCE // Audit evidence, compliance proof
+  POLICY // Policy documents
+  CONTRACT // Contracts, agreements
+  REPORT // Reports, assessments
+  IMAGE // Screenshots, diagrams
+  OTHER // Uncategorized
+}
+
+// ============================================
+// NODE WORKING DOC — the single mutable living working document per node
+// ============================================
+
+// The MUTABLE half of the vault document model (the immutable half is NodeAttachment, which the app
+// role may not UPDATE or DELETE: ops/db/roles/neleus_app.sql). One living working document per node (1:1), editable under a
+// checkout lock; only meaningful when the owning node's recordClass = CONTROLLED_DOCUMENT (clause 7.5).
+// A check-in bumps `version`, recomputes `contentSha256` over the body plaintext, and anchors a
+// hash-chained CHECKIN audit row (verify-on-read treats CHECKIN as an anchor). Promotion of a
+// working doc to a frozen evidence record lives in NodeAttachment; `frozenAttachmentId` points at the
+// last promoted record. This table is deliberately NOT in any REVOKE/GRANT clamp — it is mutable by
+// design (that is the whole point of a working doc vs. an immutable record).
+model NodeWorkingDoc {
+  id String @id @default(cuid())
+
+  // 1:1 with the owning node. onDelete: Restrict — a working doc is governed content; deleting a node
+  // must not silently destroy its living document (mirrors NodeAttachment's Restrict discipline).
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+
+  // The markdown body + its integrity fields. contentSha256 = sha256(body plaintext), recomputed on
+  // every check-in and anchored into the immutable audit chain (the root-of-trust for the doc's state).
+  body          String @db.Text
+  version       Int    @default(1)
+  contentSha256 String
+
+  // Checkout lock — the ordinary human write-lock path (checkDomainPermission), NOT the heavy
+  // independent-verifier two-lock (that governs freeze-that-supersedes/prune on immutable records).
+  // Dual principals: the accountable human + (optionally) the acting agent that holds the checkout.
+  checkedOutById      String?
+  checkedOutByAgentId String?
+  checkedOutAt        DateTime?
+
+  // Pointer to the last promoted evidence NodeAttachment (the frozen snapshot). Optional relation;
+  // SetNull so a promoted attachment's lifecycle never blocks on this mutable row.
+  frozenAttachmentId String?
+  frozenAttachment   NodeAttachment? @relation("WorkingDocFrozen", fields: [frozenAttachmentId], references: [id], onDelete: SetNull)
+
+  // Provenance / audit (mirrors NodeAttachment/Node).
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  createdById  String
+  createdBy    User     @relation("WorkingDocCreatedBy", fields: [createdById], references: [id])
+  modifiedById String
+  modifiedBy   User     @relation("WorkingDocModifiedBy", fields: [modifiedById], references: [id])
+
+  @@index([nodeId])
+  @@index([checkedOutById])
+  @@index([frozenAttachmentId])
+  @@index([createdById])
+  @@index([modifiedById])
+}
+
+// ============================================
+// EVIDENCE ENGINE — per-record key registry + integrity quarantine
+// ============================================
+
+// Dedicated destroyable per-record DEK registry (crypto-shred target). Each encrypted
+// evidence attachment gets a FRESH DEK (encryptionService.encryptFile), wrapped under the tenant KEK.
+// The wrapped DEK is kept OFF the append-only NodeAttachment.encryptionMetadata blob and IN this
+// row, so GDPR Art.17 erasure = DESTROY this row's wrapped-key MATERIAL (overwrite wrappedDek/dekIv/
+// dekAuthTag) → the WORM ciphertext becomes permanently unreadable while the immutable attachment row +
+// its hash-chain are never touched. Only {iv, authTag, version} (non-secret) stay in encryptionMetadata.
+model EvidenceEncryptionKey {
+  id String @id @default(cuid()) // == the value NodeAttachment.perRecordKeyId points to
+
+  // The evidence record this key decrypts (1:1). Restrict — an attachment with a key is never hard-deleted.
+  attachmentId String         @unique
+  attachment   NodeAttachment @relation("EvidenceKeyAttachment", fields: [attachmentId], references: [id], onDelete: Restrict)
+  // Back-relation for the FK the attachment holds (NodeAttachment.perRecordKey).
+  usedBy       NodeAttachment? @relation("AttachmentPerRecordKey")
+
+  // Wrapped-key material (mirrors WrappedKey from encryptionService). DESTROYED (overwritten) on shred.
+  wrappedDek String // base64 wrapped DEK — the crypto-shred target
+  dekIv      String // base64 IV used to wrap the DEK
+  dekAuthTag String // base64 GCM auth tag for the wrap
+  provider   String // which KEK provider wrapped it (the built-in provider | aws-kms | …)
+  keyVersion String? // KEK version for rotation tracking
+
+  // Crypto-shred lifecycle (including the signed legal precondition).
+  destroyedAt   DateTime? // when the wrapped-key material was destroyed (null = live/readable)
+  destroyedById String? // who executed the shred (accountable human)
+  destroyedBy   User?     @relation("EvidenceKeyDestroyedBy", fields: [destroyedById], references: [id], onDelete: SetNull)
+  shredReason   String? // the GDPR/erasure basis recorded at shred time
+  // The SIGNED legal precondition: a crypto-shred is only COMPLETE when EVERY key copy — including the
+  // off-drive secrets/backup bundle — is destroyed. Until this is attested, the shred is PARTIAL
+  // (material gone from the primary DB, but a copy may survive in an offline bundle). Null = PARTIAL.
+  copyDestructionAttestedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([attachmentId])
+  @@index([destroyedAt])
+  @@index([destroyedById])
+}
+
+// Integrity-quarantine record (verify-on-read). Optional PERF/ACK side-table: the immutable truth
+// of a quarantine is the non-suppressible QUARANTINE audit chain row; the attachment row NEVER flips a
+// boolean. This mutable row lets subsequent reads fail-fast (409) without re-reading bytes and is the
+// home for the operator acknowledgement. One per attachment (re-detection updates detectedAt).
+model EvidenceQuarantine {
+  id String @id @default(cuid())
+
+  attachmentId String         @unique
+  attachment   NodeAttachment @relation("AttachmentQuarantine", fields: [attachmentId], references: [id], onDelete: Restrict)
+
+  groupId        String // tenant (denormalized for scoped operator queues)
+  expectedSha256 String // the anchored plaintext hash (root of trust)
+  actualSha256   String // what the bytes on disk actually hashed to at read time
+  detectedAt     DateTime @default(now())
+
+  // Mutable operator acknowledgement (this is the ONLY mutable part of the quarantine).
+  acknowledgedAt   DateTime?
+  acknowledgedById String?
+  acknowledgedBy   User?     @relation("QuarantineAckBy", fields: [acknowledgedById], references: [id], onDelete: SetNull)
+  resolutionNote   String?
+
+  @@index([attachmentId])
+  @@index([groupId])
+  @@index([acknowledgedAt])
+}
+
+// ============================================
+// CUSTOM FIELDS
+// ============================================
+
+model CustomFieldDefinition {
+  id String @id @default(cuid())
+
+  // Scope
+  groupLayerConfigId String? // Null = domain-wide
+  groupLayerConfig   GroupLayerConfig? @relation(fields: [groupLayerConfigId], references: [id], onDelete: Cascade)
+  groupId            String
+  group              Group             @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  domainCode         String
+
+  // Definition
+  fieldKey     String // snake_case, unique per scope
+  fieldLabel   String
+  fieldType    CustomFieldType
+  isRequired   Boolean         @default(false)
+  defaultValue Json?
+
+  // For SELECT/MULTI_SELECT
+  options Json? // { value: string, label: string }[]
+
+  // Validation
+  minLength Int?
+  maxLength Int?
+  minValue  Float?
+  maxValue  Float?
+  pattern   String? // Regex
+
+  // Display
+  helpText     String? // Help text shown to users
+  showInTable  Boolean @default(true)
+  showInDetail Boolean @default(true)
+  showInForm   Boolean @default(true)
+  sortOrder    Int     @default(0)
+  columnWidth  Int?
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Values
+  values CustomFieldValue[]
+
+  @@unique([groupId, domainCode, groupLayerConfigId, fieldKey])
+  @@index([groupId])
+  @@index([domainCode])
+  @@index([groupLayerConfigId])
+}
+
+model CustomFieldValue {
+  id String @id @default(cuid())
+
+  nodeId String
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  fieldDefinitionId String
+  fieldDefinition   CustomFieldDefinition @relation(fields: [fieldDefinitionId], references: [id], onDelete: Cascade)
+
+  value Json // Stored as JSON for type flexibility
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([nodeId, fieldDefinitionId])
+  @@index([nodeId])
+  @@index([fieldDefinitionId])
+}
+
+// ============================================
+// SEQUENCE COUNTERS
+// ============================================
+
+// Legacy sequence counter (used by omnitrexIdService)
+model SequenceCounter {
+  id         String @id @default(cuid())
+  groupId    String
+  entityType String // e.g., "DEPT", "RISK", etc.
+  lastValue  Int    @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([groupId, entityType], name: "groupId_entityType")
+  @@index([groupId])
+}
+
+// Layer-specific sequence counter
+model LayerSequenceCounter {
+  id         String @id @default(cuid())
+  groupId    String
+  domainCode String
+  layerCode  String // The layer's code (REGN, DEPT, etc.)
+  lastValue  Int    @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([groupId, domainCode, layerCode])
+  @@index([groupId])
+}
+
+// ============================================
+// NODE EXTENSION MODELS
+// ============================================
+
+model NodeLegalEntityInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  legalName          String?
+  registrationNumber String?
+  vatNumber          String?
+  leiCode            String?
+
+  jurisdiction   String?
+  regulatoryBody String?
+
+  registeredAddress String?
+  city              String?
+  postalCode        String?
+  country           NodeCountry? // enum (ISO codes), not free text
+
+  incorporationDate DateTime?
+  financialYearEnd  CalendarMonth? // enum, not free text
+
+  entityType          LegalEntityType?
+  ownershipPercentage Float?
+
+  // Registry fields
+  dataProtectionOfficer String? // user id; DPO designation (GDPR Art.37)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model NodeProcessInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // Process basics
+  processType     NodeProcessType       @default(SUPPORT)
+  criticality     NodeCriticality       @default(MEDIUM)
+  frequency       NodeProcessFrequency? // enum, not free text
+  averageDuration String?
+  automationLevel NodeAutomationLevel   @default(MANUAL)
+
+  // === ROPA - Core Fields (GDPR Art. 30) ===
+  hasPersonalData        Boolean         @default(false)
+  dataClassification     String?
+  processingPurpose      String? // Purpose of processing
+  legalBasis             NodeLegalBasis? // GDPR Art. 6 legal basis
+  dataSubjectCategories  Json? // String[] - e.g., ["Employees", "Customers"]
+  personalDataCategories Json? // String[] - e.g., ["Name", "Email", "Financial"]
+  recipientCategories    Json? // String[] - Who receives the data
+  retentionPeriod        String? // e.g., "7 years", "Duration of contract + 2 years"
+  securityMeasures       String? // Description of technical/organizational measures
+
+  // === ROPA - Special Categories (GDPR Art. 9) ===
+  hasSpecialCategoryData    Boolean                        @default(false)
+  specialCategoryTypes      Json? // NodeSpecialCategoryType[] - e.g., ["HEALTH", "BIOMETRIC"]
+  specialCategoryLegalBasis NodeSpecialCategoryLegalBasis? // Art. 9(2) legal basis
+
+  // === ROPA - International Transfers (GDPR Art. 44-49) ===
+  thirdCountryTransfers Boolean                @default(false)
+  transferCountries     Json? // String[] - e.g., ["USA", "India"]
+  transferMechanism     NodeTransferMechanism? // Art. 45-49 mechanism
+  transferSafeguards    String? // Additional safeguards description
+
+  // === ROPA - Joint Controllers (GDPR Art. 26) ===
+  jointController        Boolean @default(false)
+  jointControllerDetails String?
+
+  // === ROPA - Export Tracking ===
+  lastRopaExportDate DateTime? // When ROPA was last exported
+  ropaExportedById   String? // User who last exported
+
+  // === DPIA - Assessment (GDPR Art. 35) ===
+  highRiskProcessing Boolean   @default(false)
+  highRiskReason     String? // Why high risk (profiling, sensitive data, etc.)
+  dpiaRequired       Boolean   @default(false)
+  dpiaCompletionDate DateTime?
+  dpiaReviewDate     DateTime? // Next scheduled review
+  dpiaDocumentUrl    String? // Link to DPIA document
+
+  // === DPIA - DPO Consultation (GDPR Art. 35(2)) ===
+  dpoUserId             String? // DPO or Delegate user reference
+  dpoConsulted          Boolean          @default(false)
+  dpoConsultationDate   DateTime?
+  dpoConsultationNotes  String?
+  dpoApproval           NodeDpoApproval?
+  dpoApprovalDate       DateTime?
+  dpoApprovalConditions String? // Conditions if approved with conditions
+
+  // === DPIA - Supervisory Authority Consultation (GDPR Art. 36) ===
+  supervisoryAuthorityConsultation     Boolean                @default(false)
+  supervisoryAuthorityConsultationDate DateTime?
+  supervisoryAuthorityName             String? // e.g., "Autoriteit Persoonsgegevens"
+  supervisoryAuthorityResponse         NodeAuthorityResponse?
+  supervisoryAuthorityResponseDate     DateTime?
+  supervisoryAuthorityConditions       String? // Conditions if approved with conditions
+
+  // === DSR - Data Subject Requests (GDPR Art. 15-22) ===
+  dsrEnabled              Boolean         @default(false)
+  dsrTypesSupported       Json? // NodeDsrType[] - ACCESS, ERASURE, etc.
+  dsrChannel              NodeDsrChannel?
+  dsrResponseDeadlineDays Int? // Default: 30 days
+  dsrExtensionAllowed     Boolean         @default(false)
+  dsrExtensionDays        Int? // Additional days if extended
+  dsrIdentityVerification String? // How identity is verified
+  dsrProcessDescription   String? // How DSRs are handled
+  dsrAutomated            Boolean         @default(false)
+  dsrAutomatedTool        String? // Tool used for automated DSR
+  dsrLogEnabled           Boolean         @default(false)
+  dsrEscalationProcess    String?
+  dsrDpoInvolved          Boolean         @default(false)
+  dsrTemplateUrl          String? // Link to response template
+  dsrTotalReceived        Int?
+  dsrTotalFulfilled       Int?
+  dsrTotalRefused         Int?
+  dsrAverageResponseDays  Int?
+  dsrLastRequestDate      DateTime?
+  dsrReportingPeriod      String? // e.g., "Q4 2025"
+
+  // === PRIVACY NOTICES (GDPR Art. 13-14) ===
+  privacyNoticeUrl         String?
+  privacyNoticeVersion     String?
+  privacyNoticeLastUpdated DateTime?
+  privacyNoticeLanguages   Json? // String[] - e.g., ["EN", "NL", "DE"]
+  privacyNoticeReviewDate  DateTime?
+
+  // === PROCESSOR RECORDS (GDPR Art. 30(2)) ===
+  isProcessor                Boolean @default(false)
+  processorControllerName    String?
+  processorControllerContact String?
+  processorCategories        String? // Categories of processing
+  processorSubProcessors     Json? // String[] - sub-processor names
+  processorTransferCountries Json? // String[]
+
+  // === TRANSFER IMPACT ASSESSMENT (Schrems II) ===
+  tiaRequired       Boolean   @default(false)
+  tiaCompleted      Boolean   @default(false)
+  tiaCompletionDate DateTime?
+  tiaDocumentUrl    String?
+  tiaNextReviewDate DateTime?
+
+  // Encrypted companion columns (Level 2 encryption)
+  processingPurposeEncrypted      Json?
+  dataSubjectCategoriesEncrypted  Json?
+  personalDataCategoriesEncrypted Json?
+  securityMeasuresEncrypted       Json?
+  transferSafeguardsEncrypted     Json?
+  highRiskReasonEncrypted         Json?
+  dpoConsultationNotesEncrypted   Json?
+  dpoApprovalConditionsEncrypted  Json?
+  dsrProcessDescriptionEncrypted  Json?
+  dsrEscalationProcessEncrypted   Json?
+  jointControllerDetailsEncrypted Json?
+
+  // === LIA + consent source ===
+  liaRequired           Boolean?
+  liaDocumentUrl        String?
+  consentRecordLocation String?
+  personalDataSource    NodePersonalDataSource? // enum PROVISIONAL — validate vs GDPR Art.14
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model NodeAssetInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // === ASSET BASICS ===
+  assetType   NodeAssetType   @default(SYSTEM)
+  systemType  String? // SaaS, On-premise, Hybrid, IaaS, PaaS
+  criticality NodeCriticality @default(MEDIUM) // deprecated back-compat MIRROR of Node.criticality
+
+  // === CIA — ASSET-class security rating (ISO 27001 A.8 / NIST) ===
+  // ASSET-only by design: CIA is an information-security asset construct, meaningful
+  // only for something that holds/processes information. Nullable (honest "not yet assessed"). Advisory
+  // roll-up to Node.criticality lives in app code, never a DB trigger.
+  confidentialityRating NodeSecurityRating? // impact of unauthorised disclosure
+  integrityRating       NodeSecurityRating? // impact of unauthorised modification
+  availabilityRating    NodeSecurityRating? // impact of loss of access / outage
+
+  // === LIFECYCLE (ISO 27001 A.5.11) ===
+  acquisitionDate      DateTime?
+  goLiveDate           DateTime? // When asset went into production
+  endOfLifeDate        DateTime? // Planned retirement date
+  actualRetirementDate DateTime? // When actually retired
+
+  // === OWNERSHIP (ISO 27001 A.5.9) ===
+  assetOwnerId     String? // Business owner (User ID)
+  technicalOwnerId String? // Technical/IT owner (User ID)
+  dataOwnerId      String? // Data owner if DATA asset (User ID)
+
+  // === VALUATION ===
+  value         Decimal?
+  currency      String?
+  valuationDate DateTime?
+
+  // === LOCATION ===
+  location      String?
+  dataCenter    String?
+  cloudProvider String?
+
+  // === DATA HANDLING ===
+  dataClassification String?
+  retentionPeriod    String?
+
+  // === PERSONNEL ASSETS ===
+  personnelUserId String?
+  backupPersonId  String?
+
+  // === DORA - ICT RESILIENCE (Art. 11-12) ===
+  rto                  String? // Recovery Time Objective (e.g., "4 hours")
+  rpo                  String? // Recovery Point Objective (e.g., "1 hour")
+  backupFrequency      String? // Daily, Hourly, Real-time, etc.
+  backupLocation       String? // Where backups are stored
+  backupRetention      String? // How long backups are kept
+  disasterRecoveryPlan Boolean   @default(false) // DR plan documented?
+  drPlanUrl            String? // Link to DR plan document
+  lastDrTest           DateTime? // Last DR test date
+  nextDrTest           DateTime? // Next scheduled DR test
+  drTestResults        String? // Summary of last test results
+
+  // === AI ACT - CLASSIFICATION (Art. 6) ===
+  isAiSystem        Boolean             @default(false)
+  aiRiskCategory    NodeAiRiskCategory? // Unacceptable, High, Limited, Minimal
+  aiAnnexCategory   String? // Annex III category if high-risk
+  aiIntendedPurpose String? // What the AI system does
+  aiLimitations     String? // Known limitations and constraints
+  aiModel           String? // e.g., "GPT-4", "Claude", custom model
+
+  // === AI ACT - PROVIDER/DEPLOYER (Art. 25) ===
+  aiProviderName    String? // Provider organisation name
+  aiProviderRole    NodeAiProviderRole? // PROVIDER, DEPLOYER, IMPORTER, DISTRIBUTOR
+  aiProviderContact String? // Provider contact details
+  aiDeployer        String? // Who uses/deploys the AI
+
+  // === AI ACT - HUMAN OVERSIGHT (Art. 14) ===
+  aiHumanOversight         Boolean                 @default(false) // Human oversight implemented?
+  aiHumanOversightType     NodeHumanOversightType? // Type of oversight
+  aiHumanOversightMeasures String? // Description of oversight measures
+
+  // === AI ACT - TRANSPARENCY (Art. 13, 50) ===
+  aiTransparency         Boolean @default(false) // Transparency requirements met?
+  aiTransparencyMeasures String? // How transparency is ensured
+  aiTransparencyNotice   Boolean @default(false) // Users informed of AI interaction?
+  aiOutputDisclosure     Boolean @default(false) // AI-generated content disclosed?
+
+  // === AI ACT - DATA GOVERNANCE (Art. 10) ===
+  aiTrainingDataSource     String? // Description of training data source
+  aiTrainingDataBias       String? // Bias assessment results
+  aiDataGovernanceMeasures String? // Art. 10 data governance measures
+
+  // === AI ACT - TECHNICAL DOCUMENTATION (Art. 11, Annex IV) ===
+  aiTechnicalDocUrl    String? // Link to technical documentation
+  aiAccuracyMetrics    String? // Accuracy and performance metrics
+  aiRobustnessMeasures String? // Robustness and security measures
+
+  // === AI ACT - CONFORMITY & REGISTRATION (Art. 43-49) ===
+  aiConformityStatus   NodeAiConformityStatus? // CE marking status
+  aiConformityDate     DateTime? // Date of conformity assessment
+  aiCeMarking          Boolean                 @default(false) // CE marking applied?
+  aiNotifiedBody       String? // Conformity assessment body
+  aiRegistrationNumber String? // EU database registration
+  aiRegistrationDate   DateTime?
+
+  // === AI ACT - RISK MANAGEMENT (Art. 9) ===
+  aiRiskAssessmentDate DateTime?
+  aiRiskMitigations    String? // Description of mitigations
+
+  // === AI ACT - RMS (Art. 9) Extended ===
+  aiRmsEstablished        Boolean               @default(false)
+  aiRmsDocUrl             String?
+  aiRmsLastReviewDate     DateTime?
+  aiRmsNextReviewDate     DateTime?
+  aiRmsResidualRisk       String?
+  aiRmsRiskThresholds     String?
+  aiRmsMonitoringPlan     String?
+  aiRmsTestingFrequency   String?
+  aiRmsIncidentThresholds String?
+  aiRmsChangeManagement   String?
+  aiRmsPostMarketPlan     String?
+  aiRmsLifecyclePhase     NodeAiLifecyclePhase?
+
+  // === AI ACT - DATA GOVERNANCE (Art. 10) Extended ===
+  aiDatasetType            NodeAiDatasetType?
+  aiDataRelevance          String?
+  aiDataRepresentativeness String?
+  aiDataCompleteness       String?
+  aiDataErrorRate          String?
+  aiDataAnnotationProcess  String?
+  aiDataCleaningProcess    String?
+  aiDataRetentionPolicy    String?
+
+  // === AI ACT - TECHNICAL DOCUMENTATION (Art. 11, Annex IV) Extended ===
+  aiTechDocVersion            String?
+  aiTechDocLastUpdated        DateTime?
+  aiTechDocAlgorithmDesc      String?
+  aiTechDocSystemArch         String?
+  aiTechDocInputSpec          String?
+  aiTechDocOutputSpec         String?
+  aiTechDocPerformanceMetrics String?
+  aiTechDocValidationResults  String?
+
+  // === AI ACT - HUMAN OVERSIGHT (Art. 14) Extended ===
+  aiOversightDesign             NodeAiOversightDesign?
+  aiOversightResponsible        String?
+  aiOversightTraining           Boolean                @default(false)
+  aiOversightTrainingDate       DateTime?
+  aiOversightInstructions       String?
+  aiOversightOverrideCapability Boolean                @default(false)
+
+  // === AI ACT - DEPLOYER OBLIGATIONS (Art. 26) ===
+  aiDeployerCompetence       String?
+  aiDeployerInputMonitoring  Boolean   @default(false)
+  aiDeployerOutputMonitoring Boolean   @default(false)
+  aiDeployerLogRetention     String?
+  aiDeployerInformWorkers    Boolean   @default(false)
+  aiDeployerInfoDate         DateTime?
+
+  // === AI ACT - FRIA (Art. 27) ===
+  friaRequired           Boolean         @default(false)
+  friaStatus             NodeFriaStatus?
+  friaCompletionDate     DateTime?
+  friaDocumentUrl        String?
+  friaNextReviewDate     DateTime?
+  friaImpactedGroups     Json? // String[]
+  friaRightsAssessed     Json? // String[]
+  friaMitigations        String?
+  friaPublicAuthNotified Boolean         @default(false)
+  friaPublicAuthDate     DateTime?
+
+  // === AI ACT - TRANSPARENCY (Art. 50) Extended ===
+  aiEmotionRecognition      Boolean @default(false)
+  aiBiometricCategorisation Boolean @default(false)
+  aiDeepfakeGeneration      Boolean @default(false)
+  aiSyntheticContent        Boolean @default(false)
+  aiTransparencyDocUrl      String?
+
+  // === AI ACT - REGISTRATION (Art. 49) Extended ===
+  aiRegistrationType      NodeAiRegistrationType?
+  aiRegistrationAuthority String?
+  aiRegistrationExpiry    DateTime?
+  aiRegistrationStatus    String?
+  aiRegistrationDocUrl    String?
+
+  // === DORA - ICT RISK FRAMEWORK (Art. 6) ===
+  ictRiskIdentified          Boolean   @default(false)
+  ictRiskClassification      String?
+  ictRiskOwner               String?
+  ictDependencyMapped        Boolean   @default(false)
+  ictDependencies            Json? // String[]
+  ictVulnerabilityAssessment Boolean   @default(false)
+  ictLastVulnScan            DateTime?
+  ictPatchManagement         Boolean   @default(false)
+  ictPatchFrequency          String?
+  ictChangeManagement        Boolean   @default(false)
+  ictIncidentHistory         Json? // String[] - past incident references
+
+  // === NIS2 - GOVERNANCE (Art. 20) ===
+  nis2EntityType         NodeNis2EntityType?
+  nis2InScope            Boolean             @default(false)
+  nis2RiskAssessment     Boolean             @default(false)
+  nis2LastAssessmentDate DateTime?
+  nis2SupplyChainRisk    String?
+
+  // Registry fields
+  aiIsGpai       Boolean? // general-purpose AI model (EU AI Act GPAI)
+  isLegacySystem Boolean? // legacy/end-of-support system flag
+
+  // === OMNIVAULT — SKILL GOVERNANCE HEADER ===
+  // Light-by-default MCP tool-governance for assetType=skill. Heavy AI-Act/DORA assessments are
+  // INHERITED via NodeLink (externalCalls), never re-run per skill (AI Act Art. 25(4) exempts OSS).
+  // `criticality` (above) defaults LOW and is COMPUTED as max(inherited via links), not hand-set.
+  capabilityClasses String[] @default([]) // read · generate · write · execute · external-egress (least-privilege basis)
+  dualUse           Boolean  @default(false) // offensive/dual-use → triggers approval-gating + RBAC restriction + logging
+  license           String? // SPDX id — distribution gate (permissive OSS only in shipped code)
+  provenance        String? // source reference / supply-chain vetting note
+  frameworkTags     String[] @default([]) // D3FEND / NIST / ISO discovery + assurance metadata
+  defaultApproval   Boolean  @default(false) // broker gate on high-risk actions (write/execute/egress/dual-use)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model NodeVendorInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // Contact
+  primaryContactName  String?
+  primaryContactEmail String?
+  primaryContactPhone String?
+  headquartersCountry String?
+
+  // Contract
+  contractStartDate  DateTime?
+  contractEndDate    DateTime?
+  contractValue      Decimal?
+  contractCurrency   String?
+  vendorTier         NodeVendorTier @default(MEDIUM)
+  vendorCategory     String?
+  lastAssessmentDate DateTime?
+  nextAssessmentDate DateTime?
+
+  // DORA - ICT Provider (Art. 28-31)
+  ictServiceProvider       Boolean @default(false)
+  criticalIctProvider      Boolean @default(false)
+  supportsCriticalFunction Boolean @default(false)
+  functionSupported        String?
+  ictServicesProvided      Json? // String[] - multi-select
+
+  // DORA - Concentration Risk (Art. 28)
+  concentrationRisk      String?
+  substitutionDifficulty String?
+  concentrationReason    String?
+  alternativeProviders   Json? // String[]
+
+  // DORA - Due Diligence (Art. 29)
+  dueDiligenceStatus   String?
+  dueDiligenceDate     DateTime?
+  dueDiligenceNextDate DateTime?
+  dueDiligenceFindings String?
+
+  // DORA - Contractual Provisions (Art. 30)
+  serviceLocations        Json? // String[]
+  dataProcessingLocations Json? // String[]
+  subcontractingAllowed   Boolean   @default(false)
+  subcontractors          Json? // String[]
+  auditRights             Boolean   @default(false)
+  lastAuditDate           DateTime?
+  nextAuditDate           DateTime?
+
+  // DORA - Exit Strategy (Art. 30)
+  exitStrategyDocumented  Boolean @default(false)
+  exitStrategyUrl         String?
+  terminationNoticePeriod String?
+  transitionPeriod        String?
+  dataPortability         Boolean @default(false)
+  dataFormat              String?
+
+  // DORA - Incident Notification (Art. 30)
+  incidentNotificationPeriod String?
+  incidentContactEmail       String?
+  incidentContactPhone       String?
+
+  // AI Act - Value Chain (Art. 25)
+  providesAiSystem     Boolean @default(false)
+  aiSystemType         String?
+  aiRiskCategory       String?
+  aiComplianceStatus   String?
+  aiAgreementInPlace   Boolean @default(false)
+  aiAgreementScope     String?
+  aiProductIntegration Boolean @default(false)
+
+  // Security - ISO 27001
+  securityRequirementsDoc Boolean   @default(false)
+  ndaSigned               Boolean   @default(false)
+  ndaExpiryDate           DateTime?
+  securityCertifications  Json? // String[] - multi-select
+  securityAssessmentScore Int?
+
+  // Security - NIS2
+  nis2InScope             Boolean @default(false)
+  supplyChainRiskLevel    String?
+  cybersecurityClauses    Boolean @default(false)
+  incidentReportingClause Boolean @default(false)
+
+  // Security - SOC 2
+  soc2ReportAvailable Boolean   @default(false)
+  soc2ReportType      String?
+  soc2ReportDate      DateTime?
+  soc2TrustCriteria   Json? // String[] - multi-select
+  soc2Exceptions      String?
+
+  // GDPR - Data Processor (Art. 28)
+  isDataProcessor Boolean   @default(false)
+  dpaInPlace      Boolean   @default(false)
+  dpaDate         DateTime?
+  sccsRequired    Boolean   @default(false)
+  sccsInPlace     Boolean   @default(false)
+  tiaCompleted    Boolean   @default(false)
+
+  // === GDPR - DPA CLAUSES (Art. 28(3)) ===
+  dpaProcessingInstructions Boolean @default(false) // Art. 28(3)(a) - documented instructions
+  dpaConfidentiality        Boolean @default(false) // Art. 28(3)(b) - confidentiality commitment
+  dpaSecurityMeasures       Boolean @default(false) // Art. 28(3)(c) - appropriate security
+  dpaSubProcessorApproval   Boolean @default(false) // Art. 28(3)(d) - prior authorization
+  dpaDataSubjectRights      Boolean @default(false) // Art. 28(3)(e) - assist with DSR
+  dpaDeletionReturn         Boolean @default(false) // Art. 28(3)(g) - delete/return data
+  dpaAuditCooperation       Boolean @default(false) // Art. 28(3)(h) - audit cooperation
+  dpaComplianceNotes        String? // Notes on DPA compliance
+
+  // === DORA - REGISTER OF INFORMATION (Art. 28(3) ITS) ===
+  roiContractReference     String? // RoI contract reference identifier
+  roiEntityLeiCode         String? // LEI code of the entity
+  roiProviderLeiCode       String? // LEI code of ICT provider
+  roiCriticalityAssessment String? // Criticality assessment justification
+  roiSubstitutionPlan      String? // Substitution/contingency plan
+  roiLastUpdated           DateTime? // When RoI entry was last updated
+  roiSubmittedToRegulator  Boolean   @default(false)
+  roiSubmissionDate        DateTime?
+  roiRegulatorFeedback     String?
+  roiDataResidency         Json? // String[] - countries where data resides
+  roiServiceComplexity     String? // Simple, Complex, Highly Complex
+  roiSubOutsourcing        Boolean   @default(false) // Sub-outsourcing chain
+
+  // Encrypted companion columns (Level 2 encryption)
+  functionSupportedEncrypted    Json?
+  dueDiligenceFindingsEncrypted Json?
+  concentrationReasonEncrypted  Json?
+
+  // === DORA Register of Information (Commission Impl. Reg (EU) 2024/2956). ===
+  // RoI taxonomy enums are PROVISIONAL — validate values vs the ITS annexes before data entry.
+  roiContractType             NodeRoiContractType?
+  roiGoverningLaw             NodeCountry?
+  roiProviderType             NodeRoiProviderType?
+  roiUltimateParentLei        String?
+  roiProviderPersonType       NodePersonType?
+  roiServiceTypeCode          Json? // NodeRoiServiceType[] (S01–S19)
+  roiFunctionIdentifier       String?
+  roiReintegrationPossibility NodeRoiPossibility?
+  roiImpactOfDiscontinuing    NodeImpactLevel?
+  roiDataSensitivity          NodeDataClassification?
+  roiAnnualExpense            Float? // MERGE source (retained until cleanup)
+  roiProviderNoticePeriod     String? // MERGE source (retained until cleanup)
+  isCloudService              Boolean?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// OmniVault — the node-graph home for supplier API keys, faithfully mirroring the ops
+// registry's SupplierAccount (ops.prisma) but scoped to the governed VNDR node instead of a Supplier
+// row. `keyEncrypted` is the SAME encryptionService envelope (Json) under the SAME KEK salt
+// ('ops:providers'/SUPPLIER_KEY_TENANT) — keys are COPIED verbatim, never re-encrypted. Once resolve
+// reads from here (flagged, with SupplierAccount fallback until proven), the registry's keystore role
+// retires. Owner/status/audit of the KEY live on the parent Node (two-lock governed).
+model NodeSupplierAccount {
+  id     String @id @default(cuid())
+  nodeId String // the governed VNDR node (sourceSystem='omnivault-registry', sourceId='supplier:<id>')
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  label        String // mirrors SupplierAccount.label, e.g. "personal (private)"
+  keyEncrypted Json? // encryptionService envelope (verbatim copy); masked in UI, decrypted only by resolve
+  enabled      Boolean @default(true)
+  isDefault    Boolean @default(false)
+
+  // Provenance back to the ops registry row this key was relocated from (idempotent migration key).
+  sourceSystem String? // 'omnivault-registry'
+  sourceId     String? // 'account:<SupplierAccount.id>'
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([nodeId, label])
+  @@index([nodeId])
+}
+
+model NodeRiskInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // Classification
+  riskType        NodeRiskType @default(OPERATIONAL)
+  riskSource      String? // Where does risk originate
+  riskEvent       String? // What could happen
+  riskConsequence String? // What would the impact be
+  riskVelocity    String? // IMMEDIATE, DAYS, WEEKS, MONTHS, YEARS
+
+  // Risk Scoring (nullable-until-assessed; no @default, so null = "not yet scored",
+  // not a hidden 2×2=4. Dimensions/bands come from the pinned RiskScoringScale, default 5×5.)
+  scaleVersion Int? // pins which RiskScoringScale version produced these scores (never-migrate)
+
+  // Inherent Risk Scoring (matrix levels per scaleVersion)
+  inherentLikelihood Int? // null = unassessed
+  inherentImpact     Int?
+  inherentRiskScore  Int? // computed read-only: likelihood × impact
+  inherentBand       String? // normalized RAG band label from the scale (e.g. "High")
+
+  // Residual Risk Scoring
+  residualLikelihood Int?
+  residualImpact     Int?
+  residualRiskScore  Int? // computed read-only: likelihood × impact
+  residualBand       String?
+
+  // Treatment
+  treatmentStrategy NodeTreatmentStrategy @default(MITIGATE)
+  treatmentStatus   NodeTreatmentStatus   @default(NOT_STARTED)
+
+  // Risk Acceptance
+  riskAccepted            Boolean   @default(false)
+  acceptedById            String? // User ID of approver
+  acceptedDate            DateTime?
+  acceptanceJustification String?
+  acceptanceExpiryDate    DateTime? // When to re-evaluate
+
+  // KRI (Key Risk Indicator)
+  hasKri          Boolean @default(false)
+  kriDescription  String?
+  kriThreshold    String?
+  kriCurrentValue String?
+  kriStatus       String? // GREEN, AMBER, RED
+
+  // Review & Compliance
+  identifiedDate       DateTime  @default(now())
+  lastReviewDate       DateTime?
+  nextReviewDate       DateTime?
+  reviewFrequency      String? // MONTHLY, QUARTERLY, SEMI_ANNUAL, ANNUAL
+  riskAppetiteScore    Int? // Org's acceptable threshold for this risk
+  regulatoryReferences Json? // String[] - multi-select regulatory mapping
+
+  // Advanced - Quantitative Assessment
+  quantifyRisk         Boolean? // opt-in gate for the FAIR block
+  annualLossExpectancy Decimal? // ALE
+  singleLossExpectancy Decimal? // SLE
+  annualRateOccurrence Decimal? // ARO
+
+  // Encrypted companion columns (Level 2 encryption)
+  riskSourceEncrypted              Json?
+  riskEventEncrypted               Json?
+  riskConsequenceEncrypted         Json?
+  acceptanceJustificationEncrypted Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Versioned risk-scoring scale. Default 5×5. NEVER-MIGRATE: changes bump
+// `version`; existing NodeRiskInfo rows keep their pinned `scaleVersion` so historical scores
+// stay interpretable. `bands` maps score ranges to a normalized RAG band; `*Labels` name the levels.
+model RiskScoringScale {
+  id String @id @default(cuid())
+
+  groupId String
+  group   Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  version     Int // bump on change; never edit a published version in place
+  name        String // e.g. "Default 5×5"
+  description String?
+
+  likelihoodLevels Int   @default(5) // matrix dimension (rows)
+  impactLevels     Int   @default(5) // matrix dimension (cols)
+  likelihoodLabels Json? // [{ level: 1, label: "Rare" }, ...]
+  impactLabels     Json? // [{ level: 1, label: "Insignificant" }, ...]
+  bands            Json // [{ name: "Low", min: 1, max: 4, color: "GREEN" }, ...]
+
+  isDefault Boolean @default(false) // the scale new risks use unless overridden
+  isActive  Boolean @default(true) // false = retired (kept for pinned history)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([groupId, version])
+  @@index([groupId])
+}
+
+model NodeControlInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // Control Classification
+  controlType   NodeControlType   @default(PREVENTIVE)
+  controlNature NodeControlNature @default(MANUAL)
+
+  // Control Details
+  controlObjective  String? // What the control aims to achieve
+  controlActivity   String? // What is actually done
+  controlOwnerId    String? // User responsible for the control
+  controlOperatorId String? // User who performs the control
+
+  // Maturity
+  maturityLevel NodeControlMaturity @default(LEVEL_1)
+
+  // Effectiveness
+  designEffectiveness    NodeControlEffectiveness @default(EFFECTIVE)
+  operatingEffectiveness NodeControlEffectiveness @default(EFFECTIVE)
+
+  // Framework Mapping (fixed fields for major frameworks)
+  iso27001Reference String? // e.g., "A.5.1", "A.8.9"
+  soc2Reference     String? // e.g., "CC1.1", "CC6.3"
+  nistCsfReference  String? // e.g., "PR.AC-1", "DE.CM-1"
+  cobitReference    String? // e.g., "APO01.01", "DSS05.02"
+
+  // Testing Schedule
+  testingFrequency NodeTestingFrequency @default(ANNUAL)
+  testingMethod    NodeTestingMethod?
+  lastTestDate     DateTime?
+  nextTestDate     DateTime?
+
+  // Testing Details (latest test summary)
+  testingProcedure String? // How to test the control
+  sampleSize       Int? // Number of samples tested
+  exceptionsFound  Int? // Number of exceptions
+  testConclusion   String? // Summary of test results
+  testerId         String? // User who performed test
+
+  // Evidence
+  evidenceRequired String? // What evidence is needed
+  evidenceLocation String? // Where evidence is stored
+  evidenceUrl      String? // Link to evidence
+  lastEvidenceDate DateTime?
+
+  // Documentation
+  procedureDocumentUrl String?
+
+  // Remediation
+  remediationRequired    Boolean               @default(false)
+  remediationDescription String?
+  remediationOwnerId     String?
+  remediationDueDate     DateTime?
+  remediationStatus      NodeRemediationStatus @default(NOT_STARTED)
+
+  // Automation
+  automationLevel   NodeControlAutomationLevel @default(NONE)
+  automationTooling String? // What tools automate this
+  monitoringEnabled Boolean                    @default(false)
+  alertThreshold    String? // When to trigger alert
+
+  // Compensating Control
+  isCompensatingControl   Boolean @default(false)
+  compensatesForControlId String? // NodeId of control this compensates
+
+  // === DORA - TLPT (Art. 24-27) ===
+  tlptRequired           Boolean         @default(false)
+  tlptStatus             NodeTlptStatus?
+  tlptLastTestDate       DateTime?
+  tlptNextTestDate       DateTime?
+  tlptTestProvider       String?
+  tlptScope              String?
+  tlptFindings           String?
+  tlptRemediationPlan    String?
+  tlptRemediationDueDate DateTime?
+  tlptRegulatoryApproval Boolean         @default(false)
+
+  // === NIS2 - MEASURES (Art. 21) ===
+  nis2RiskAnalysis            Boolean @default(false)
+  nis2IncidentHandling        Boolean @default(false)
+  nis2BusinessContinuity      Boolean @default(false)
+  nis2SupplyChainSecurity     Boolean @default(false)
+  nis2NetworkSecurity         Boolean @default(false)
+  nis2VulnDisclosure          Boolean @default(false)
+  nis2EffectivenessAssessment Boolean @default(false)
+  nis2Cryptography            Boolean @default(false)
+  nis2HrSecurity              Boolean @default(false)
+  nis2AccessControl           Boolean @default(false)
+
+  // === ISO 27001 - SoA ===
+  soaApplicable         Boolean        @default(true)
+  soaStatus             NodeSoaStatus?
+  soaJustification      String?
+  soaImplementationDate DateTime?
+  soaEvidenceUrl        String?
+
+  // === SOC 2 - CC5-8 Access & Change ===
+  ccAccessProvisioning      NodeAccessProvisioningMethod?
+  ccAccessReviewFrequency   String?
+  ccAccessReviewDate        DateTime?
+  ccChangeManagementProcess Boolean                       @default(false)
+  ccChangeApprovalRequired  Boolean                       @default(false)
+
+  // Test History
+  testRecords ControlTestRecord[]
+
+  // === ISO 27002:2022 Annex A attribute tags (multi-select, stored as enum[] Json) ===
+  isoSecurityProperties      Json? // NodeIsoSecurityProperty[]
+  isoCybersecurityConcepts   Json? // NodeIsoCyberConcept[]
+  isoOperationalCapabilities Json? // NodeIsoOperationalCapability[]
+  isoSecurityDomains         Json? // NodeIsoSecurityDomain[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Control Test History - tracks all testing events for audit trail
+model ControlTestRecord {
+  id            String          @id @default(cuid())
+  controlInfoId String
+  controlInfo   NodeControlInfo @relation(fields: [controlInfoId], references: [id], onDelete: Cascade)
+
+  // Test Details
+  testDate      DateTime           @default(now())
+  testerId      String? // User who performed test
+  testingMethod NodeTestingMethod?
+
+  // Results
+  sampleSize             Int?
+  exceptionsFound        Int                      @default(0)
+  designEffectiveness    NodeControlEffectiveness
+  operatingEffectiveness NodeControlEffectiveness
+
+  // Conclusion
+  testConclusion    String?
+  evidenceCollected String? // Description of evidence gathered
+  evidenceUrl       String? // Link to evidence
+
+  // Follow-up
+  remediationRequired Boolean @default(false)
+  remediationNotes    String?
+
+  createdAt DateTime @default(now())
+
+  @@index([controlInfoId])
+  @@index([testDate])
+}
+
+model NodeIncidentInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  severity NodeSeverity @default(MEDIUM)
+
+  occurredAt DateTime  @default(now())
+  detectedAt DateTime?
+  resolvedAt DateTime?
+
+  rootCause      String?
+  lessonsLearned String?
+
+  affectedSystems Json? // String[]
+  affectedUsers   Int?
+  financialImpact Decimal?
+
+  // === GDPR BREACH NOTIFICATION (Art. 33-34) ===
+  isPersonalDataBreach     Boolean              @default(false)
+  breachType               NodeBreachType?
+  breachDescription        String?
+  breachDataCategories     Json? // String[] - types of personal data
+  breachDataSubjects       Json? // String[] - categories of data subjects
+  breachApproxRecords      Int? // Approximate number of records
+  breachApproxSubjects     Int? // Approximate number of data subjects
+  breachConsequences       String? // Likely consequences of the breach
+  breachMeasuresTaken      String? // Measures taken to address
+  breachMeasuresPlanned    String? // Measures planned to mitigate
+  supervisoryNotified      Boolean              @default(false)
+  supervisoryNotifiedDate  DateTime?
+  supervisoryAuthority     String? // Name of supervisory authority
+  supervisoryReference     String? // Reference number from authority
+  dataSubjectsNotified     Boolean              @default(false)
+  dataSubjectsNotifiedDate DateTime?
+  breachExemption          NodeBreachExemption? // Why subjects not notified
+  breachExemptionReason    String?
+
+  // === DORA INCIDENT REPORTING (Art. 17-23) ===
+  doraClassification         NodeDoraIncidentClass?
+  doraCriticalFunction       Boolean                @default(false)
+  doraFunctionAffected       String?
+  doraServiceAffected        String?
+  doraGeographicScope        Json? // String[] - countries affected
+  doraClientImpact           Int? // Number of clients affected
+  doraFinancialImpact        Decimal?
+  doraDataIntegrity          Boolean                @default(false)
+  doraReportStage            NodeDoraReportStage?
+  doraInitialReportDate      DateTime?
+  doraIntermediateReportDate DateTime?
+  doraFinalReportDate        DateTime?
+  doraRegulatoryBody         String? // Competent authority
+  doraRegulatoryReference    String? // Case reference
+  doraRecoveryTime           String? // Actual recovery time
+  doraRecoveryActions        String? // Recovery actions taken
+  doraRootCauseIdentified    Boolean                @default(false)
+  doraPreventiveMeasures     String?
+  doraRecurrenceRisk         String?
+  doraExternalProviders      Json? // String[] - ICT providers involved
+  doraEscalated              Boolean                @default(false)
+  doraEscalatedTo            String?
+  doraEscalationDate         DateTime?
+  doraLessonsImplemented     Boolean                @default(false)
+
+  // === NIS2 INCIDENT REPORTING (Art. 23) ===
+  nis2Significant                Boolean   @default(false)
+  nis2EarlyWarningDate           DateTime? // 24-hour early warning
+  nis2NotificationDate           DateTime? // 72-hour notification
+  nis2FinalReportDate            DateTime? // 1-month final report
+  nis2CrossBorder                Boolean   @default(false)
+  nis2CsirtNotified              Boolean   @default(false)
+  nis2CsirtName                  String?
+  nis2SectorSpecificNotification Boolean   @default(false)
+
+  // Encrypted companion columns (Level 2 encryption)
+  rootCauseEncrypted      Json?
+  lessonsLearnedEncrypted Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model NodeAuditInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  auditType NodeAuditType @default(INTERNAL)
+
+  plannedStartDate DateTime?
+  plannedEndDate   DateTime?
+  actualStartDate  DateTime?
+  actualEndDate    DateTime?
+
+  scope      String?
+  objectives String?
+
+  findingsCount    Int @default(0)
+  criticalFindings Int @default(0)
+
+  reportUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model NodeProjectInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  priority NodePriority @default(MEDIUM)
+
+  plannedStartDate DateTime?
+  plannedEndDate   DateTime?
+  actualStartDate  DateTime?
+  actualEndDate    DateTime?
+
+  budget      Decimal?
+  currency    String?
+  actualSpend Decimal?
+
+  completionPercentage Int @default(0)
+
+  // === TASK-SPECIFIC FIELDS ===
+  isBlocked          Boolean       @default(false)
+  blockedReason      String?
+  taskType           NodeTaskType?
+  acceptanceCriteria String? // Markdown: what "done" looks like
+  dueDate            DateTime? // Simple due date for tasks
+
+  // === COMPLIANCE PROJECT TRACKING ===
+  complianceFramework String? // e.g., "DORA", "NIS2", "AI Act"
+  regulatoryDeadline  DateTime? // Regulatory compliance deadline
+  complianceStatus    String? // On Track, At Risk, Behind, Completed
+  complianceLead      String? // User responsible for compliance
+  complianceNotes     String? // Notes on compliance progress
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model NodeTrainingInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  trainingType NodeTrainingType @default(ONLINE)
+  isMandatory  Boolean          @default(false)
+
+  durationMinutes Int?
+  validityMonths  Int?
+
+  passingScore Int?
+
+  contentUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model NodePolicyInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // === POLICY LIFECYCLE ===
+  policyVersion     String?
+  policyAuthor      String?
+  policyApprover    String?
+  approvalDate      DateTime?
+  effectiveDate     DateTime?
+  reviewCycle       NodePolicyReviewCycle?
+  nextReviewDate    DateTime?
+  lastReviewDate    DateTime?
+  retirementDate    DateTime?
+  policyDocumentUrl String?
+  changeLog         String?
+
+  // === ISO 27001 ISMS (Clauses 4-10) ===
+  ismsScope                String?
+  ismsObjectives           String?
+  ismsApplicability        String?
+  ismsRiskMethodology      String?
+  ismsControlRef           String? // ISO 27001 control reference
+  ismsAuditFrequency       String?
+  ismsContinualImprovement String?
+  ismsManagementReview     Boolean   @default(false)
+  ismsLastManagementReview DateTime?
+  ismsNonconformities      String?
+
+  // === SOC 2 - CC2 Communication ===
+  communicationChannels  Json? // String[]
+  communicationAudience  String?
+  communicationFrequency String?
+  acknowledgmentRequired Boolean @default(false)
+  acknowledgmentTracking Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ============================================
+// LAYERED DOMAIN ENUMS
+// ============================================
+
+enum NodeAuditAction {
+  CREATED
+  UPDATED
+  ARCHIVED
+  RESTORED
+  LINKED
+  UNLINKED
+  DELETED
+  MOVED
+  ATTACHED
+  DETACHED
+  CHECKIN // a new immutable version of an evidence record was frozen/checked in
+  SUPERSEDE // an evidence record was superseded by a newer version (prior retained, marked)
+  PRUNE // an evidence record was pruned under retention/disposition policy (audited, gated)
+  LEGAL_HOLD_SET // a legal hold was placed (attachment or node granularity) — blocks disposition
+  LEGAL_HOLD_LIFT // a legal hold was lifted — disposition eligibility resumes
+  QUARANTINE // verify-on-read caught a plaintext-hash mismatch — record quarantined (non-suppressible)
+  SHRED // crypto-shred — the per-record DEK material was destroyed (GDPR Art.17), ciphertext left as WORM
+  APPROVED // Closure acts: a closure act of this type was recorded against the node
+  SIGNED // Closure acts: a closure act of this type was recorded against the node
+  RATIFIED // Closure acts: a closure act of this type was recorded against the node
+}
+
+enum CompanySize {
+  STARTUP
+  SME
+  MID_MARKET
+  CORPORATE
+  ENTERPRISE
+  MULTINATIONAL
+}
+
+enum ExtensionType {
+  LEGAL
+  PROCESS
+  ASSET
+  VENDOR
+  RISK
+  CONTROL
+  INCIDENT
+  AUDIT
+  PROJECT
+  TRAINING
+  POLICY
+  DATA
+  CUSTOMER
+  PRODUCT
+  PORTFOLIO
+  REPORT
+  FINDING // cross-cutting findings/issues domain
+  INDICATOR // cross-cutting metrics domain
+}
+
+// ── Custom field enums ───────────────────────────────────────────────────────────────────────────
+
+enum CustomFieldType {
+  TEXT
+  TEXTAREA
+  NUMBER
+  DECIMAL
+  CURRENCY
+  DATE
+  DATETIME
+  BOOLEAN
+  SELECT
+  MULTI_SELECT
+  EMAIL
+  URL
+  PHONE
+  USER_REF
+  NODE_REF
+}
+
+// Portfolio Extension Enums
+enum PortfolioInvestmentCategory {
+  GROWTH
+  COMPLIANCE
+  OPERATIONAL
+  INNOVATION
+  RISK_REDUCTION
+}
+
+enum PortfolioGovernanceModel {
+  STEERING_COMMITTEE
+  PMO
+  EXECUTIVE_SPONSOR
+  DELEGATED_AUTHORITY
+}
+
+enum PortfolioReviewCadence {
+  WEEKLY
+  BI_WEEKLY
+  MONTHLY
+  QUARTERLY
+  ANNUAL
+}
+
+enum RAGStatus {
+  GREEN
+  AMBER
+  RED
+}
+
+enum PortfolioComplianceHealth {
+  ON_TRACK
+  AT_RISK
+  BEHIND
+  ACHIEVED
+}
+
+// Node Extension Enums
+enum NodeProcessType {
+  CORE
+  SUPPORT
+  MANAGEMENT
+}
+
+enum NodeAssetType {
+  SYSTEM
+  DATA
+  PHYSICAL
+  PERSONNEL
+  INTANGIBLE
+}
+
+enum NodeCriticality {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+// CIA security rating. ISO 27001 A.8 / NIST classic 3-level CIA scale —
+// DELIBERATELY separate from NodeCriticality (4-level business impact); different semantics.
+enum NodeSecurityRating {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum NodeAutomationLevel {
+  MANUAL
+  SEMI_AUTOMATED
+  FULLY_AUTOMATED
+}
+
+// GDPR Article 6 - Legal Basis for Processing
+enum NodeLegalBasis {
+  CONSENT // Art. 6(1)(a) - Data subject consent
+  CONTRACT // Art. 6(1)(b) - Contractual necessity
+  LEGAL_OBLIGATION // Art. 6(1)(c) - Legal obligation
+  VITAL_INTERESTS // Art. 6(1)(d) - Vital interests
+  PUBLIC_TASK // Art. 6(1)(e) - Public task/official authority
+  LEGITIMATE_INTERESTS // Art. 6(1)(f) - Legitimate interests
+}
+
+// DPIA Status (GDPR Art. 35)
+// GDPR Article 9 - Special Categories of Personal Data
+enum NodeSpecialCategoryType {
+  RACIAL_ETHNIC // Racial or ethnic origin
+  POLITICAL_OPINIONS // Political opinions
+  RELIGIOUS_BELIEFS // Religious or philosophical beliefs
+  TRADE_UNION // Trade union membership
+  GENETIC // Genetic data
+  BIOMETRIC // Biometric data for identification
+  HEALTH // Health data
+  SEX_LIFE // Sex life or sexual orientation
+  CRIMINAL_CONVICTIONS // Criminal convictions (Art. 10)
+}
+
+// GDPR Article 9(2) - Legal Basis for Special Category Processing
+enum NodeSpecialCategoryLegalBasis {
+  EXPLICIT_CONSENT // Art. 9(2)(a) - Explicit consent
+  EMPLOYMENT_LAW // Art. 9(2)(b) - Employment, social security, social protection
+  VITAL_INTERESTS // Art. 9(2)(c) - Vital interests (incapable of consent)
+  FOUNDATION // Art. 9(2)(d) - Foundation/association with legitimate activities
+  PUBLIC_BY_SUBJECT // Art. 9(2)(e) - Data manifestly made public by subject
+  LEGAL_CLAIMS // Art. 9(2)(f) - Legal claims
+  PUBLIC_INTEREST // Art. 9(2)(g) - Substantial public interest
+  MEDICAL // Art. 9(2)(h) - Medical diagnosis, treatment, healthcare
+  PUBLIC_HEALTH // Art. 9(2)(i) - Public health
+  ARCHIVING // Art. 9(2)(j) - Archiving, research, statistics
+}
+
+// GDPR Articles 44-49 - International Transfer Mechanisms
+enum NodeTransferMechanism {
+  ADEQUACY_DECISION // Art. 45 - EU adequacy decision
+  SCCS // Art. 46(2)(c) - Standard Contractual Clauses
+  BCRS // Art. 47 - Binding Corporate Rules
+  DEROGATION // Art. 49 - Derogations for specific situations
+  BINDING_AGREEMENT // Art. 46(2)(a) - Binding agreement between public bodies
+}
+
+// DPO Approval Status for DPIA
+enum NodeDpoApproval {
+  PENDING // Awaiting DPO review
+  APPROVED // DPO approved
+  APPROVED_WITH_CONDITIONS // DPO approved with conditions
+  REJECTED // DPO rejected
+}
+
+// Supervisory Authority Response (Art. 36)
+enum NodeAuthorityResponse {
+  PENDING // Awaiting response
+  APPROVED // Authority approved
+  APPROVED_WITH_CONDITIONS // Authority approved with conditions
+  REJECTED // Authority rejected
+  NO_OBJECTION // Authority raised no objection
+}
+
+// AI Act Risk Categories (EU Regulation 2024/1689)
+enum NodeAiRiskCategory {
+  UNACCEPTABLE // Art. 5 - Prohibited AI practices
+  HIGH_RISK // Annex III - High-risk AI systems
+  LIMITED_RISK // Art. 50 - Transparency obligations
+  MINIMAL_RISK // No specific obligations
+}
+
+// AI Act Conformity Status
+enum NodeAiConformityStatus {
+  NOT_APPLICABLE // Not a high-risk system
+  PENDING // Conformity assessment not started
+  IN_PROGRESS // Assessment in progress
+  CERTIFIED // CE marked, compliant
+  NON_COMPLIANT // Failed assessment
+  REVIEW_NEEDED // Certification needs renewal
+}
+
+// AI Act Human Oversight Type (Art. 14)
+enum NodeHumanOversightType {
+  HUMAN_IN_THE_LOOP // Human approves each decision
+  HUMAN_ON_THE_LOOP // Human monitors and can intervene
+  HUMAN_IN_COMMAND // Human has full control capability
+}
+
+// AI Act Provider/Deployer Role (Art. 25)
+enum NodeAiProviderRole {
+  PROVIDER // Develops/places AI on market
+  DEPLOYER // Uses AI under own authority
+  IMPORTER // Imports AI into EU market
+  DISTRIBUTOR // Makes AI available on market
+}
+
+enum NodeVendorTier {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum NodeRiskType {
+  STRATEGIC
+  OPERATIONAL
+  FINANCIAL
+  COMPLIANCE
+  REPUTATIONAL
+  TECHNOLOGY
+}
+
+enum NodeTreatmentStrategy {
+  ACCEPT
+  MITIGATE
+  TRANSFER
+  AVOID
+}
+
+enum NodeTreatmentStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum NodeControlType {
+  PREVENTIVE
+  DETECTIVE
+  CORRECTIVE
+}
+
+enum NodeControlNature {
+  MANUAL
+  AUTOMATED
+  HYBRID
+}
+
+enum NodeControlEffectiveness {
+  EFFECTIVE
+  PARTIALLY_EFFECTIVE
+  INEFFECTIVE
+}
+
+enum NodeTestingFrequency {
+  CONTINUOUS
+  MONTHLY
+  QUARTERLY
+  SEMI_ANNUAL
+  ANNUAL
+}
+
+enum NodeTestingMethod {
+  INQUIRY
+  OBSERVATION
+  INSPECTION
+  REPERFORMANCE
+}
+
+enum NodeRemediationStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+  VERIFIED
+  DEFERRED
+}
+
+enum NodeControlMaturity {
+  LEVEL_0 // Non-existent
+  LEVEL_1 // Initial/Ad-hoc
+  LEVEL_2 // Repeatable
+  LEVEL_3 // Defined
+  LEVEL_4 // Managed
+  LEVEL_5 // Optimised
+}
+
+enum NodeControlAutomationLevel {
+  NONE
+  LOW
+  MEDIUM
+  HIGH
+  FULL
+}
+
+enum NodeSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum NodeAuditType {
+  INTERNAL
+  EXTERNAL
+  REGULATORY
+}
+
+enum NodeTaskType {
+  FEATURE
+  BUG
+  IMPROVEMENT
+  COMPLIANCE
+  REMEDIATION
+  DOCUMENTATION
+  RESEARCH
+}
+
+enum NodePriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum NodeTrainingType {
+  ONLINE
+  CLASSROOM
+  HYBRID
+  SELF_PACED
+}
+
+// ============================================
+// INCIDENT ENUMS
+// ============================================
+
+// GDPR Breach Type (Art. 33)
+enum NodeBreachType {
+  CONFIDENTIALITY // Unauthorized disclosure
+  INTEGRITY // Unauthorized alteration
+  AVAILABILITY // Loss of access to data
+}
+
+// GDPR Breach Notification Exemption (Art. 34)
+enum NodeBreachExemption {
+  ENCRYPTED // Data was encrypted
+  NO_HIGH_RISK // Unlikely to result in high risk
+  PUBLIC_COMM // Public communication would be disproportionate
+  DISPROPORTIONATE_EFFORT // Individual notification requires disproportionate effort
+}
+
+// DORA Incident Classification (Art. 18)
+enum NodeDoraIncidentClass {
+  MAJOR // Major ICT-related incident
+  SIGNIFICANT // Significant operational disruption
+  MINOR // Minor incident, internal handling
+}
+
+// DORA Incident Report Stage (Art. 19)
+enum NodeDoraReportStage {
+  INITIAL // Initial notification (within 4 hours)
+  INTERMEDIATE // Intermediate report (within 72 hours)
+  FINAL // Final report (within 1 month)
+}
+
+// ============================================
+// PROCESS ENUMS
+// ============================================
+
+// GDPR Data Subject Request Types (Art. 15-22)
+enum NodeDsrType {
+  ACCESS // Art. 15 - Right of access
+  RECTIFICATION // Art. 16 - Right to rectification
+  ERASURE // Art. 17 - Right to erasure
+  RESTRICTION // Art. 18 - Right to restriction
+  PORTABILITY // Art. 20 - Right to data portability
+  OBJECTION // Art. 21 - Right to object
+  AUTOMATED_DECISION // Art. 22 - Automated decision-making
+}
+
+// DSR Outcome
+enum NodeDsrOutcome {
+  FULFILLED // Request fully fulfilled
+  PARTIALLY_FULFILLED // Request partially fulfilled
+  REFUSED // Request refused (with justification)
+  PENDING // Request still being processed
+}
+
+// DSR Channel
+enum NodeDsrChannel {
+  EMAIL // Email request
+  WEB_FORM // Online web form
+  LETTER // Physical letter
+  PHONE // Phone request
+  IN_PERSON // In-person request
+}
+
+// ============================================
+// ASSET ENUMS
+// ============================================
+
+// NIS2 Entity Type (Art. 3)
+enum NodeNis2EntityType {
+  ESSENTIAL // Essential entity (stricter obligations)
+  IMPORTANT // Important entity
+}
+
+// AI Act Lifecycle Phase
+enum NodeAiLifecyclePhase {
+  DEVELOPMENT // In development
+  TESTING // In testing/validation
+  DEPLOYMENT // Deployed in production
+  MONITORING // Active monitoring phase
+  RETIREMENT // Being decommissioned
+}
+
+// AI Act Dataset Type (Art. 10)
+enum NodeAiDatasetType {
+  TRAINING // Training dataset
+  VALIDATION // Validation dataset
+  TESTING // Testing dataset
+}
+
+// AI Act Oversight Design (Art. 14)
+enum NodeAiOversightDesign {
+  BUILT_IN // Oversight built into the system
+  BOLT_ON // Oversight added externally
+}
+
+// AI Act Registration Type (Art. 49)
+enum NodeAiRegistrationType {
+  PROVIDER // Registered as provider
+  DEPLOYER // Registered as deployer
+}
+
+// AI Act FRIA Status (Art. 27)
+enum NodeFriaStatus {
+  NOT_STARTED // FRIA not begun
+  IN_PROGRESS // FRIA in progress
+  COMPLETED // FRIA completed
+  REVIEW_NEEDED // FRIA needs periodic review
+}
+
+// ============================================
+// CONTROL ENUMS
+// ============================================
+
+// DORA TLPT Status (Art. 24-27)
+enum NodeTlptStatus {
+  NOT_REQUIRED // TLPT not required for this entity
+  PLANNED // TLPT planned
+  IN_PROGRESS // TLPT in progress
+  COMPLETED // TLPT completed
+  REMEDIATION // Post-TLPT remediation in progress
+}
+
+// ISO 27001 Statement of Applicability Status
+enum NodeSoaStatus {
+  IMPLEMENTED // Control fully implemented
+  PARTIALLY_IMPLEMENTED // Control partially implemented
+  PLANNED // Control implementation planned
+  NOT_APPLICABLE // Control not applicable (with justification)
+}
+
+// SOC 2 Access Provisioning Method (CC6)
+enum NodeAccessProvisioningMethod {
+  MANUAL // Manual provisioning process
+  AUTOMATED // Automated provisioning (IAM)
+  HYBRID // Combination of manual and automated
+}
+
+// ============================================
+// POLICY ENUMS
+// ============================================
+
+// Policy Review Cycle
+enum NodePolicyReviewCycle {
+  MONTHLY // Review every month
+  QUARTERLY // Review every quarter
+  SEMI_ANNUAL // Review every 6 months
+  ANNUAL // Review every year
+}
+
+// ============================================================================
+// UNIFIED STATUS SYSTEM
+// ============================================================================
+
+model StatusConfig {
+  id                 String            @id @default(cuid())
+  groupId            String
+  group              Group             @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  groupLayerConfigId String? // FK to GroupLayerConfig (null for USER scope)
+  groupLayerConfig   GroupLayerConfig? @relation(fields: [groupLayerConfigId], references: [id], onDelete: Cascade)
+  scopeKey           String // = groupLayerConfigId for nodes, "USER" for users
+  value              String // LIVE, IN_PROGRESS, etc. — stored in Node.statusValue or User.statusValue
+  label              String // Display label
+  description        String?
+  colorKey           String? // Palette key (emerald, blue, amber, etc.) — user-chosen color
+  sortOrder          Int               @default(0)
+  // A status that MEANS a human decided something — publish it,
+  // clear the rights, lock the text, make it canon, go live — may not be reached by a machine PATCH.
+  // The flag lives on the STATUS ROW rather than in a code constant for the same reason the
+  // vocabulary does: a tenant that renames or adds a terminal state gets the guard with it, and
+  // a client-only boundary is decorative, so the refusal is server-side.
+  // Enforced in services/node/closureGuard.ts at the single-node and bulk PATCH paths;
+  // the authorized routes (mint-to-close, human closure act) are unaffected — they ARE the ceremony.
+  // Default false: a status row without the flag keeps its ordinary meaning.
+  requiresClosureAct Boolean           @default(false)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@unique([groupId, scopeKey, value])
+  @@index([groupId, scopeKey])
+  @@index([groupLayerConfigId])
+}
+
+// ============================================================================
+// CUSTOM ENUM SYSTEM
+// ============================================================================
+
+model CustomEnumValue {
+  id          String   @id @default(cuid())
+  groupId     String
+  group       Group    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  enumName    String // e.g., "NodeCriticality", "NodeAssetType"
+  value       String // The enum value (e.g., "VERY_HIGH")
+  label       String // Display label (e.g., "Very High")
+  description String? // Optional tooltip
+  color       String? // Optional color hex
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  @@unique([groupId, enumName, value])
+  @@index([groupId, enumName])
+}
+
+model HiddenSystemEnumValue {
+  id       String @id @default(cuid())
+  groupId  String
+  group    Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  enumName String
+  value    String // The system enum value to hide
+
+  @@unique([groupId, enumName, value])
+  @@index([groupId, enumName])
+}
+
+model CustomField {
+  id            String                 @id @default(cuid())
+  groupId       String
+  group         Group                  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  domainCode    String // e.g., "RISK", "ASST"
+  extensionType String // e.g., "RISK", "ASSET"
+  key           String // Field key (e.g., "customRiskScore")
+  label         String // Display label
+  type          String // "text" | "textarea" | "number" | "select" | "multi-select" | "date" | "boolean"
+  section       String                 @default("Custom Fields") // Section title in extension panel
+  sortOrder     Int                    @default(0)
+  options       Json? // For select/multi-select: [{ value, label }]
+  isRequired    Boolean                @default(false)
+  isActive      Boolean                @default(true)
+  helpText      String?
+  placeholder   String?
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+  values        CustomFieldNodeValue[]
+
+  @@unique([groupId, domainCode, key])
+  @@index([groupId, domainCode])
+  @@index([groupId, extensionType])
+}
+
+model CustomFieldNodeValue {
+  id            String      @id @default(cuid())
+  nodeId        String
+  node          Node        @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  customFieldId String
+  customField   CustomField @relation(fields: [customFieldId], references: [id], onDelete: Cascade)
+  textValue     String? // For text, textarea, select
+  numberValue   Float? // For number
+  booleanValue  Boolean? // For boolean
+  dateValue     DateTime? // For date
+  jsonValue     Json? // For multi-select, json-array
+
+  @@unique([nodeId, customFieldId])
+  @@index([nodeId])
+  @@index([customFieldId])
+}
+
+// ============================================================================
+// DATA DOMAIN — Extension Model
+// ============================================================================
+
+// Data classification levels
+enum NodeDataClassification {
+  PUBLIC
+  INTERNAL
+  CONFIDENTIAL
+  RESTRICTED
+  SECRET
+}
+
+// Evidence lifecycle — node governance-nature class.
+// recordClass governs the node's EVIDENCE-LIFECYCLE treatment and
+// retention routing — it does NOT gate working-doc capability. Every node may carry
+// ≤1 in-vault living working doc AND N immutable evidence records — BOTH, never
+// either/or.
+// CONTROLLED_DOCUMENT = the node's governed truth is its change-controlled document
+//   (ISO 27001 clause 7.5).
+// RECORD = the node's governed truth is itself an immutable record (A.5.33) — frozen facts
+//   (findings, audit results, incidents); its working doc is annex/journal, not the record.
+enum NodeRecordClass {
+  CONTROLLED_DOCUMENT
+  RECORD
+}
+
+// Evidence lifecycle — tri-state PII presence (mandatory home, base Node).
+// UNKNOWN is the transition/backfill state (legacy nodes never assessed for PII); NONE / PRESENT
+// are the assessed states. Gates DPIA trigger + retention/erasure routing (GDPR). Tri-state
+// deliberately replaces the bi-state NodeDataInfo.isPersonalData so "not yet assessed" is explicit
+// and cannot masquerade as "no PII".
+enum PiiPresence {
+  UNKNOWN
+  NONE
+  PRESENT
+}
+
+// Evidence lifecycle — WHY an evidence record is retained. Drives which
+// regime governs its disposition. BUSINESS_DEFAULT = the org's default keep-period; the other three
+// are legally-anchored (GDPR storage-limitation, a statutory retention floor, or a specific legal basis).
+enum RetentionBasis {
+  BUSINESS_DEFAULT
+  GDPR_STORAGE_LIMITATION
+  STATUTORY
+  LEGAL_BASIS
+}
+
+enum DispositionState {
+  ACTIVE
+  REVIEW_DUE
+  ARCHIVED
+  CRYPTO_SHREDDED
+  DESTROYED
+}
+
+// Evidence lifecycle — HOW a record was disposed. Distinct from the legacy free-text
+// NodeDisposalMethod on the NodeDataInfo satellite (node-level data-governance, DELETE/ANONYMIZE/…):
+// this is the evidence-record engine's method set, where CRYPTO_SHRED is the primary
+// erasure path that reconciles WORM immutability with GDPR Art.17.
+enum DispositionMethod {
+  ARCHIVE
+  CRYPTO_SHRED
+  MEDIA_DESTRUCTION
+}
+
+enum NodeDataType {
+  PERSONAL
+  FINANCIAL
+  OPERATIONAL
+  TECHNICAL
+  AI_TRAINING
+  RESEARCH
+  MARKETING
+  OTHER
+}
+
+enum NodeSourceType {
+  INTERNAL
+  EXTERNAL
+  THIRD_PARTY
+  USER_PROVIDED
+  PURCHASED
+  SCRAPED
+}
+
+enum NodeDisposalMethod {
+  DELETE
+  ANONYMIZE
+  PSEUDONYMIZE
+  ARCHIVE
+}
+
+enum NodeUpdateFrequency {
+  REAL_TIME
+  DAILY
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  ANNUALLY
+  STATIC
+}
+
+enum NodeStorageType {
+  ON_PREMISE
+  CLOUD
+  HYBRID
+  EDGE
+}
+
+enum NodeDataQualityDimension {
+  COMPLETENESS
+  ACCURACY
+  TIMELINESS
+  UNIQUENESS
+  VALIDITY
+  CONSISTENCY
+}
+
+enum NodeDataLifecycleStage {
+  COLLECTION
+  PROCESSING
+  STORAGE
+  SHARING
+  ARCHIVAL
+  DELETION
+}
+
+model NodeDataInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // Section 1: Data Classification
+  classification       String? // NodeDataClassification
+  classificationLabel  String?
+  classificationReason String?
+  classificationDate   DateTime?
+  classifiedById       String? // user-selector
+
+  // Section 1b: Dataset Properties (L2 nodes)
+  datasetType String? // NodeDatasetType: SOURCE, INTEGRATED, DASHBOARD
+
+  // Section 1c: Data Element Properties (L3 nodes)
+  isCriticalDataElement Boolean? // CDE/KDE flag for BCBS 239
+  elementDataType       String? // NodeDataElementType: STRING, DECIMAL, INTEGER, DATE, BOOLEAN
+  unit                  String? // Unit of measure (EUR, %, count, bps)
+  acronym               String? // Common abbreviation (EAD, LGD, PD)
+
+  // Section 2: Data Type & Sensitivity
+  dataType               NodeDataElementType? // enum, not free text
+  isPersonalData         Boolean?
+  isSpecialCategory      Boolean?
+  specialCategoryType    String? // reuse NodeSpecialCategoryType
+  dataSubjectCategories  Json? // String[]
+  sensitivityLevel       String? // NodeCriticality reuse
+  necessityJustification String?
+
+  // Section 3: Ownership & Stewardship
+  dataOwnerId        String? // user-selector
+  dataStewardId      String? // user-selector
+  dataQualityOwnerId String? // user-selector
+  dataCustodianId    String? // user-selector
+
+  // Section 4: Source & Lineage
+  sourceSystem           String?
+  sourceType             String? // NodeSourceType
+  collectionMethod       String?
+  upstreamDataSets       Json? // String[] — IDs of upstream data nodes
+  downstreamDataSets     Json? // String[] — IDs of downstream data nodes
+  dataLineageDescription String?
+
+  // Section 5: Retention & Lifecycle
+  lifecycleStage         String? // NodeDataLifecycleStage
+  retentionPeriod        String?
+  retentionJustification String?
+  retentionReviewDate    DateTime?
+  disposalMethod         String? // NodeDisposalMethod
+  lastDisposalDate       DateTime?
+
+  // Section 6: Data Quality
+  qualityScore      Int? // 0-100
+  qualityDimensions Json? // String[] — NodeDataQualityDimension[]
+  accuracyMeasures  String?
+  completenessScore Int? // 0-100
+  updateFrequency   String? // NodeUpdateFrequency
+  lastQualityReview DateTime?
+  qualityIssues     String?
+
+  // Section 7: Storage & Security
+  storageLocations    Json? // String[]
+  storageType         String? // NodeStorageType
+  encryptionAtRest    Boolean?
+  encryptionInTransit Boolean?
+  accessControlLevel  String?
+  backupFrequency     String?
+
+  // Section 8: AI Act — Training Data Governance (Art. 10)
+  isTrainingData          Boolean?
+  trainingDataPurpose     String?
+  dataSelectionCriteria   String?
+  preprocessingOperations String?
+  dataAssumptions         String?
+  suitabilityAssessment   String?
+  biasAssessment          Boolean?
+  biasFindings            String?
+  biasMitigations         String?
+
+  // Section 9: DORA — ICT Data Governance
+  isIctCritical          Boolean?
+  recoveryTimeObjective  String? // RTO
+  recoveryPointObjective String? // RPO
+  businessImpactLevel    String? // NodeCriticality reuse
+
+  // Section 10: Compliance & Cross-References
+  gdprArticleReferences Json? // String[]
+  regulatoryNotes       String?
+  lastComplianceReview  DateTime?
+
+  // === BCBS 239 RDA fields (accuracy/reconciliation/timeliness/completeness + lineage) ===
+  isAuthoritativeSource          Boolean?
+  authoritativeSourceRef         String?
+  reconciliationRequired         Boolean?
+  reconciliationSource           String?
+  hasManualWorkaround            Boolean?
+  manualWorkaroundCriticality    NodeWorkaroundCriticality?
+  timelinessTarget               String?
+  stressTimelinessTarget         String?
+  completenessCoverageDimensions Json? // NodeRiskCoverageDimension[]
+  businessGlossaryTerm           String?
+  unifiedIdentifier              String?
+  elementSourceField             String?
+  elementTransformationLogic     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([nodeId])
+}
+
+// ============================================================================
+// API KEY USAGE TRACKING
+// ============================================================================
+
+model ApiKeyUsageLog {
+  id String @id @default(cuid())
+
+  apiKeyId String
+  apiKey   ApiKey @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
+
+  groupId String
+
+  // Request details
+  method           String // GET, POST, PATCH, DELETE
+  path             String // /api/nodes, /api/users, etc.
+  statusCode       Int
+  responseTimeMs   Int
+  requestBodySize  Int    @default(0)
+  responseBodySize Int    @default(0)
+
+  // Client info
+  ipAddress String?
+  userAgent String?
+
+  createdAt DateTime @default(now())
+
+  @@index([apiKeyId, createdAt])
+  @@index([groupId, createdAt])
+}
+
+model ApiKeyUsageDaily {
+  id String @id @default(cuid())
+
+  apiKeyId String
+  apiKey   ApiKey @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
+
+  groupId String
+
+  date               DateTime @db.Date
+  totalRequests      Int      @default(0)
+  successCount       Int      @default(0)
+  errorCount         Int      @default(0)
+  avgResponseTimeMs  Int      @default(0)
+  totalRequestBytes  BigInt   @default(0)
+  totalResponseBytes BigInt   @default(0)
+
+  @@unique([apiKeyId, date])
+  @@index([groupId, date])
+}
+
+// ============================================================================
+// CRM - CUSTOMER DOMAIN
+// ============================================================================
+
+enum CustomerSource {
+  WEBSITE_CONTACT
+  MANUAL
+  REFERRAL
+  OTHER
+}
+
+model NodeCustomerInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  company  String?
+  jobTitle String?
+  phone    String?
+  website  String?
+  source   CustomerSource @default(OTHER)
+  notes    String?
+  tags     String[]
+
+  // Registry fields
+  customerType       NodeCustomerType?
+  customerIdentifier String?
+  industry           String?
+  countryCode        String?
+  contactName        String?
+  contactEmail       String?
+  contactPhone       String?
+  registrationDate   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([source])
+}
+
+// ============================================================================
+// PORTFOLIO EXTENSION
+// ============================================================================
+
+model NodePortfolioInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // Strategic Alignment
+  strategicObjective String?
+  investmentCategory PortfolioInvestmentCategory?
+  strategicPriority  NodePriority?
+  businessDrivers    String?
+
+  // Governance
+  governanceModel       PortfolioGovernanceModel?
+  reviewCadence         PortfolioReviewCadence?
+  nextReviewDate        DateTime?
+  escalationPath        String?
+  changeControlRequired Boolean                   @default(false)
+  decisionAuthorityId   String?
+
+  // Portfolio Health (RAG)
+  overallHealth  RAGStatus?
+  scheduleHealth RAGStatus?
+  budgetHealth   RAGStatus?
+  resourceHealth RAGStatus?
+  riskHealth     RAGStatus?
+  healthNotes    String?
+
+  // Financial Overview
+  totalBudget          Decimal?
+  totalAllocated       Decimal?
+  totalActualSpend     Decimal?
+  currency             String?   @default("EUR")
+  forecastAtCompletion Decimal?
+  financialYearEnd     DateTime?
+
+  // Compliance Posture
+  primaryFrameworks     String?
+  complianceTarget      String?
+  keyRegulatoryDeadline DateTime?
+  complianceHealth      PortfolioComplianceHealth?
+
+  // Resource & Capacity
+  totalFTE          Decimal?
+  utilizationTarget Int?
+  capacityNotes     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ============================================================================
+// NODE EXTENSION — REPORT
+// ============================================================================
+
+model NodeReportInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  // Classification
+  reportType     String? // REGULATORY | MANAGEMENT | OPERATIONAL | AD_HOC
+  regulatoryBody String? // ECB, EBA, DNB, BaFin, etc.
+  reportCode     String? // e.g., "C 07.00", "F 01.01"
+
+  // Schedule
+  reportingFrequency String? // DAILY | WEEKLY | MONTHLY | QUARTERLY | ANNUAL | AD_HOC
+  reportingDeadline  String? // e.g., "T+15 business days"
+  reportingPeriod    String? // e.g., "Q1 2026"
+
+  // Submission
+  submissionMethod String? // XBRL | CSV | PORTAL | MANUAL | API
+
+  // === BCBS 239 principles 7–11 risk-report fields (revealed when reportCategory=RISK_MGMT) ===
+  reportCategory              NodeReportCategory?
+  riskAreasCovered            Json? // NodeRiskArea[] (enum PROVISIONAL — validate vs BCBS taxonomy)
+  includesForwardLooking      Boolean?
+  includesRiskAppetiteContext Boolean?
+  reconciledToData            Boolean?
+  validationRulesInventory    String?
+  intendedRecipients          String?
+  distributionControls        String?
+  stressProductionFrequency   NodeReportingFrequency?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// The PRODUCT extension model. `owner` is a merge source for the common owner field,
+// kept for the data that still holds it.
+model NodeProductInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  productType              NodeProductType?
+  productCode              String?
+  regulatoryClassification String?
+  launchDate               DateTime?
+  retirementDate           DateTime?
+  owner                    String? // MERGE→COMMON-owner (kept for the data that still holds it)
+
+  notes          String?
+  notesEncrypted Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([nodeId])
+}
+
+// ============================================================================
+// FINDING + INDICATOR (the 2 cross-cutting domains)
+// Severity reuses NodeSeverity; RAG reuses RAGStatus;
+// measurement cadence reuses NodeReportingFrequency. Typed links (RAISED_BY/
+// AFFECTS/ESCALATES_TO/MONITORS/PRESENTED_IN/FED_BY) use the existing NodeLinkType.
+// Evidence → the NodeAttachment subsystem (no column). Lifecycle → StatusConfig.
+// ============================================================================
+
+enum NodeFindingType {
+  CONTROL_TEST // control-test exception
+  AUDIT // audit finding
+  INCIDENT // incident corrective-action finding
+  ASSESSMENT // assessment exception (vendor-DD / GDPR / AI-bias fold here)
+  CODE_AUDIT // internal code/architecture finding
+}
+
+enum NodeIndicatorType {
+  KRI // Key Risk Indicator
+  KCI // Key Control Indicator
+  KPI // Key Performance Indicator
+  COMPLIANCE // compliance-rate indicator
+  POLICY // policy-acknowledgment indicator
+  SLA // service-level indicator
+  DATA_QUALITY // RDA data-quality indicator (BCBS 239)
+  MATURITY // control/programme maturity indicator
+}
+
+enum NodeIndicatorPolarity {
+  HIGHER_IS_BETTER
+  LOWER_IS_BETTER
+}
+
+enum NodeAggregationMethod {
+  LATEST
+  SUM
+  AVG
+  MAX
+}
+
+// FIND ext — the cross-cutting findings/issues home.
+model NodeFindingInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  findingType             NodeFindingType?
+  severity                NodeSeverity? // nullable-until-triaged
+  identifiedDate          DateTime?
+  dueDate                 DateTime?
+  closedDate              DateTime?
+  remediationPlan         String?
+  recommendation          String?
+  rootCause               String?
+  acceptanceJustification String?
+  owner                   String? // remediation owner (CORE; a merge source for the common owner field)
+
+  notes          String?
+  notesEncrypted Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([nodeId])
+}
+
+// IND ext — the cross-cutting metrics home (the BCBS 239 lineage endpoint).
+model NodeIndicatorInfo {
+  id     String @id @default(cuid())
+  nodeId String @unique
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  indicatorType        NodeIndicatorType? // discriminator
+  unit                 String? // %/count/days/€
+  polarity             NodeIndicatorPolarity?
+  // Unified threshold model (revealed by type via progressive disclosure):
+  targetValue          Float? // KPI/SLA target
+  toleranceBand        Float? // KPI/SLA green-band width
+  warningThreshold     Float? // KRI/KCI amber breach
+  criticalThreshold    Float? // KRI/KCI red breach
+  measurementFrequency NodeReportingFrequency?
+  aggregationMethod    NodeAggregationMethod?
+  currentValue         Float?
+  currentStatus        RAGStatus? // DERIVED — currentValue vs thresholds
+  dataSource           String?
+  owner                String?
+  // How the value is produced. Mirrors the indicator-def block of the working document, as structured
+  // fields, so the estate can be counted by method and language.
+  computationMethod    NodeComputationMethod?
+  computationLanguage  NodeComputationLanguage?
+
+  notes          String?
+  notesEncrypted Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([nodeId])
+}
+
+enum NodeComputationMethod {
+  SQL // one SELECT over the vault
+  DERIVED // a rollup of another indicator's result
+  FUNCTION // a registered function (see computationLanguage)
+  MANUAL // a person supplies the value
+}
+
+enum NodeComputationLanguage {
+  SQL
+  TYPESCRIPT
+  PYTHON
+}
+
+// ============================================
+// PROPOSALS (Batch Approval for AI Changes)
+// ============================================
+
+model Proposal {
+  id String @id @default(cuid())
+
+  groupId String
+  group   Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  title       String
+  description String?
+
+  status ProposalStatus @default(PENDING)
+
+  // Proposed changes as ordered list
+  changes Json // [{ action: "create_node"|"update_node"|"create_link"|..., params: {}, order: 1 }]
+
+  // Creator (usually the AI-operated API key user)
+  createdById String
+  createdBy   User   @relation("ProposalCreatedBy", fields: [createdById], references: [id])
+
+  // Reviewer (human approver)
+  reviewedById String?
+  reviewedBy   User?   @relation("ProposalReviewedBy", fields: [reviewedById], references: [id])
+
+  createdAt  DateTime  @default(now())
+  reviewedAt DateTime?
+
+  @@index([groupId])
+  @@index([status])
+  @@index([createdById])
+  @@index([createdAt])
+  @@index([reviewedById])
+}
+
+enum ProposalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXECUTED
+}
+
+enum LegalEntityType {
+  // Netherlands
+  ZZP // Zelfstandige zonder personeel (sole proprietorship)
+  EENMANSZAAK // Eenmanszaak (sole trader)
+  VOF // Vennootschap onder firma (general partnership)
+  CV // Commanditaire vennootschap (limited partnership)
+  BV // Besloten vennootschap (private limited)
+  NV // Naamloze vennootschap (public limited)
+  STICHTING // Foundation
+  COOPERATIE // Cooperative
+  MAATSCHAP // Professional partnership
+
+  // Germany
+  GMBH // Gesellschaft mit beschränkter Haftung
+  UG // Unternehmergesellschaft (mini-GmbH)
+  AG // Aktiengesellschaft
+  OHG // Offene Handelsgesellschaft
+  KG // Kommanditgesellschaft
+  GMBH_CO_KG // GmbH & Co. KG
+
+  // France
+  SARL // Société à responsabilité limitée
+  SAS // Société par actions simplifiée
+  SA_FR // Société anonyme (France)
+
+  // Belgium
+  BV_BE // Besloten vennootschap (Belgium)
+  NV_BE // Naamloze vennootschap (Belgium)
+
+  // Luxembourg
+  SARL_LU // Société à responsabilité limitée (Luxembourg)
+
+  // United Kingdom
+  LTD // Private limited company
+  PLC // Public limited company
+  LLP // Limited liability partnership
+
+  // United States
+  LLC // Limited liability company
+  C_CORP // C Corporation
+  S_CORP // S Corporation
+  LP // Limited partnership
+
+  // Generic / International
+  HOLDING // Holding company (generic)
+  TRUST // Trust structure
+  FUND // Investment/trading fund
+  FOUNDATION // Foundation (generic)
+  COOPERATIVE_INTL // Cooperative (generic)
+  BRANCH // Branch office
+  SUBSIDIARY // Subsidiary (generic)
+}
+
+// ============================================================================
+// MODULE SYSTEM
+// ============================================================================
+
+/// The install's identity and its licence tokens (packages/shared/licence.cjs). One row, id "install". `inst` binds a
+/// licence token to this install and travels with a database backup and restore; `lastSeen` is the monotonic clock that
+/// keeps a clock set back from extending a licence; `tokens` holds every imported licence token as { token, floor }
+/// (one per term; floor = the clock it had seen before any later jump repair, packages/shared/licence.cjs).
+model InstallLicence {
+  id        String   @id @default("install")
+  inst      String   @unique
+  lastSeen  DateTime
+  tokens    Json     @default("[]")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ModuleDefinition {
+  id              String              @id @default(cuid())
+  code            String              @unique // a short upper-case code an extension declares
+  name            String // display name
+  description     String?
+  icon            String? // Lucide icon name
+  sortOrder       Int                 @default(0)
+  category        ModuleCategory // COMPLIANCE, OPERATIONS, PRIVACY, ANALYTICS
+  isCore          Boolean             @default(false) // Platform-defined vs added by an extension
+  isActive        Boolean             @default(true) // Global kill switch
+  isBeta          Boolean             @default(false)
+  requiredDomains String[] // Domains that must be enabled
+  requiredModules String[] // Other modules that must be enabled
+  hasSidebarEntry Boolean             @default(true)
+  hasConfigPanel  Boolean             @default(true)
+  hasPublicRoutes Boolean             @default(false)
+  version         String              @default("1.0.0")
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  groupConfigs    GroupModuleConfig[]
+}
+
+enum ModuleCategory {
+  COMPLIANCE
+  OPERATIONS
+  PRIVACY
+  ANALYTICS
+  INTEGRATION
+}
+
+model GroupModuleConfig {
+  id        String           @id @default(cuid())
+  groupId   String
+  group     Group            @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  moduleId  String
+  module    ModuleDefinition @relation(fields: [moduleId], references: [id])
+  isEnabled Boolean          @default(true)
+  settings  Json? // Module-specific config (typed at app layer)
+  enabledAt DateTime         @default(now())
+  expiresAt DateTime? // For trials/licensing
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  @@unique([groupId, moduleId])
+  @@index([groupId])
+  @@index([moduleId])
+}
+
+// ============================================
+// USER MODULE PERMISSIONS (Scoped Access)
+// ============================================
+
+model UserModulePermission {
+  id String @id @default(cuid())
+
+  // Which user
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Which module
+  moduleCode String // ModuleDefinition.code
+
+  // Permission level for this module
+  role ModuleRole @default(VIEWER)
+
+  // Tenant isolation
+  groupId String
+  group   Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  // Audit
+  grantedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([userId, moduleCode])
+  @@index([userId])
+  @@index([groupId])
+  @@index([moduleCode])
+}
+
+enum ModuleRole {
+  ADMIN // Manage module config (templates, schedules, settings)
+  EDITOR // Use the module (create instances, submit, edit data)
+  VIEWER // Read-only
+  NONE // Explicit denial
+}
+
+// ============================================================================
+// REGISTRY ENUMS — the field registry's option vocabularies as Prisma enums.
+// Each enum is annotated with the option list or source it mirrors.
+// ============================================================================
+
+// standard 12 months
+enum CalendarMonth {
+  JANUARY
+  FEBRUARY
+  MARCH
+  APRIL
+  MAY
+  JUNE
+  JULY
+  AUGUST
+  SEPTEMBER
+  OCTOBER
+  NOVEMBER
+  DECEMBER
+}
+
+// EU_COUNTRY_OPTIONS
+enum EuCountry {
+  AT
+  BE
+  BG
+  HR
+  CY
+  CZ
+  DK
+  EE
+  FI
+  FR
+  DE
+  GR
+  HU
+  IE
+  IT
+  LV
+  LT
+  LU
+  MT
+  NL
+  PL
+  PT
+  RO
+  SK
+  SI
+  ES
+  SE
+  UK
+  US
+  CH
+  NO
+  OTHER
+}
+
+// NODE_CLOUD_PROVIDER_OPTIONS
+enum NodeCloudProvider {
+  AWS
+  AZURE
+  GCP
+  ORACLE
+  IBM
+  ALIBABA
+  DIGITAL_OCEAN
+  HETZNER
+  OVH
+  SCALEWAY
+  PRIVATE
+  NONE
+  OTHER
+}
+
+// EU_COUNTRY_OPTIONS (shared)
+enum NodeCountry {
+  AT
+  BE
+  BG
+  HR
+  CY
+  CZ
+  DK
+  EE
+  FI
+  FR
+  DE
+  GR
+  HU
+  IE
+  IT
+  LV
+  LT
+  LU
+  MT
+  NL
+  PL
+  PT
+  RO
+  SK
+  SI
+  ES
+  SE
+  UK
+  US
+  CH
+  NO
+  OTHER
+}
+
+// NODE_CURRENCY_OPTIONS
+enum NodeCurrency {
+  EUR
+  USD
+  GBP
+  CHF
+  SEK
+  NOK
+  DKK
+  PLN
+  CZK
+  JPY
+  CAD
+  AUD
+}
+
+// NODE_CUSTOMER_TYPE_OPTIONS
+enum NodeCustomerType {
+  INDIVIDUAL
+  BUSINESS
+  GOVERNMENT
+  NON_PROFIT
+}
+
+// NODE_DATA_ELEMENT_TYPE_OPTIONS
+enum NodeDataElementType {
+  STRING
+  DECIMAL
+  INTEGER
+  DATE
+  BOOLEAN
+}
+
+// NODE_DATASET_TYPE_OPTIONS
+enum NodeDatasetType {
+  SOURCE
+  INTEGRATED
+  DASHBOARD
+}
+
+// standard impact scale — PROVISIONAL, validate vs source
+enum NodeImpactLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+// ISO 27002:2022 Annex A #Cybersecurity_concepts = NIST CSF
+enum NodeIsoCyberConcept {
+  IDENTIFY
+  PROTECT
+  DETECT
+  RESPOND
+  RECOVER
+}
+
+// ISO 27002:2022 Annex A #Operational_capabilities
+enum NodeIsoOperationalCapability {
+  GOVERNANCE
+  ASSET_MANAGEMENT
+  INFORMATION_PROTECTION
+  HUMAN_RESOURCE_SECURITY
+  PHYSICAL_SECURITY
+  SYSTEM_AND_NETWORK_SECURITY
+  APPLICATION_SECURITY
+  SECURE_CONFIGURATION
+  IDENTITY_AND_ACCESS_MANAGEMENT
+  THREAT_AND_VULNERABILITY_MANAGEMENT
+  CONTINUITY
+  SUPPLIER_RELATIONSHIPS_SECURITY
+  LEGAL_AND_COMPLIANCE
+  INFORMATION_SECURITY_EVENT_MANAGEMENT
+  INFORMATION_SECURITY_ASSURANCE
+}
+
+// ISO 27002:2022 Annex A #Security_domains
+enum NodeIsoSecurityDomain {
+  GOVERNANCE_AND_ECOSYSTEM
+  PROTECTION
+  DEFENCE
+  RESILIENCE
+}
+
+// ISO 27002:2022 Annex A #CIA (CONTROL-isoSecurityProperties, SEC_002)
+enum NodeIsoSecurityProperty {
+  CONFIDENTIALITY
+  INTEGRITY
+  AVAILABILITY
+}
+
+// DATA_DICTIONARY definition (DORA RoI B_05.01)
+enum NodePersonType {
+  LEGAL_PERSON
+  NATURAL_PERSON
+}
+
+// GDPR Art.14(2)(f) (PROCESS-personalDataSource) — PROVISIONAL, validate vs source
+enum NodePersonalDataSource {
+  DATA_SUBJECT_DIRECT
+  THIRD_PARTY
+  PUBLIC_SOURCE
+  PUBLICLY_AVAILABLE
+  OTHER
+}
+
+// DATA_DICTIONARY node_note (PROCESS-frequency)
+enum NodeProcessFrequency {
+  CONTINUOUS
+  DAILY
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  ANNUALLY
+  AD_HOC
+}
+
+// NODE_PRODUCT_TYPE_OPTIONS
+enum NodeProductType {
+  PHYSICAL
+  DIGITAL
+  SERVICE
+  SUBSCRIPTION
+  FINANCIAL_PRODUCT
+}
+
+// NODES.md (COMMON-region) — geographic regions — PROVISIONAL, validate vs source
+enum NodeRegion {
+  EMEA
+  APAC
+  AMERICAS
+  NORTH_AMERICA
+  LATIN_AMERICA
+  EUROPE
+  GLOBAL
+  OTHER
+}
+
+// EU_REGULATORY_BODY_OPTIONS (COMMON-regulator, MERGE)
+enum NodeRegulator {
+  DNB
+  AFM
+  BAFIN
+  AMF
+  ACPR
+  FCA
+  PRA
+  CBI
+  CSSF
+  FSMA
+  NBB
+  FINMA
+  ECB
+  EBA
+  ESMA
+  EIOPA
+  OTHER
+  NONE
+}
+
+// NODE_REGULATORY_REFERENCE_OPTIONS
+enum NodeRegulatoryReference {
+  DORA_ART_5
+  DORA_ART_6
+  DORA_ART_8
+  DORA_ART_9
+  ISO27001_A5
+  ISO27001_A6
+  ISO27001_A7
+  ISO27001_A8
+  ISO31000
+  GDPR_ART_32
+  GDPR_ART_35
+  NIS2_ART_21
+  AI_ACT_ART_9
+  OTHER
+}
+
+// DATA_DICTIONARY (REPORT-reportCategory, RDA_006/P.8)
+enum NodeReportCategory {
+  REGULATORY
+  RISK_MGMT
+  MANAGEMENT
+  OTHER
+}
+
+// NODE_REPORT_TYPE_OPTIONS
+enum NodeReportType {
+  REGULATORY
+  MANAGEMENT
+  OPERATIONAL
+  AD_HOC
+}
+
+// NODE_REPORTING_FREQUENCY_OPTIONS
+enum NodeReportingFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  ANNUAL
+  AD_HOC
+}
+
+// NODE_REVIEW_FREQUENCY_OPTIONS
+enum NodeReviewFrequency {
+  MONTHLY
+  QUARTERLY
+  SEMI_ANNUAL
+  ANNUAL
+}
+
+// BCBS 239 risk taxonomy (REPORT-riskAreasCovered, P.8) — PROVISIONAL, validate vs source
+enum NodeRiskArea {
+  CREDIT
+  MARKET
+  LIQUIDITY
+  OPERATIONAL
+  OPERATIONAL_RESILIENCE
+  INTEREST_RATE
+  CONCENTRATION
+  REPUTATIONAL
+  STRATEGIC
+  COMPLIANCE
+  OTHER
+}
+
+// DATA_DICTIONARY node_note (RDA_002, BCBS P.4)
+enum NodeRiskCoverageDimension {
+  BUSINESS_LINE
+  LEGAL_ENTITY
+  ASSET_TYPE
+  INDUSTRY
+  REGION
+}
+
+// NODE_RISK_VELOCITY_OPTIONS
+enum NodeRiskVelocity {
+  IMMEDIATE
+  DAYS
+  WEEKS
+  MONTHS
+  YEARS
+}
+
+// DORA RoI B_02.01 — PROVISIONAL, validate vs source
+enum NodeRoiContractType {
+  STANDALONE
+  OVERARCHING
+  SUBSEQUENT_OR_DEPENDENT
+  OTHER
+}
+
+// DORA RoI B_07.01 reintegration possibility — PROVISIONAL, validate vs source
+enum NodeRoiPossibility {
+  EASY
+  DIFFICULT
+  HIGHLY_COMPLEX
+  IMPOSSIBLE
+  NOT_ASSESSED
+}
+
+// DORA RoI B_05.01 — PROVISIONAL, validate vs source
+enum NodeRoiProviderType {
+  ICT_THIRD_PARTY_SERVICE_PROVIDER
+  CREDIT_INSTITUTION
+  INVESTMENT_FIRM
+  INSURANCE_UNDERTAKING
+  OTHER_FINANCIAL_ENTITY
+  NON_FINANCIAL_ENTITY
+  OTHER
+}
+
+// DORA RoI B_06.01 / Annex III (S01–S19) — PROVISIONAL, validate vs source
+enum NodeRoiServiceType {
+  S01
+  S02
+  S03
+  S04
+  S05
+  S06
+  S07
+  S08
+  S09
+  S10
+  S11
+  S12
+  S13
+  S14
+  S15
+  S16
+  S17
+  S18
+  S19
+}
+
+// NODE_SUBMISSION_METHOD_OPTIONS
+enum NodeSubmissionMethod {
+  XBRL
+  CSV
+  PORTAL
+  MANUAL
+  API
+}
+
+// NODE_SYSTEM_TYPE_OPTIONS
+enum NodeSystemType {
+  SAAS
+  ON_PREMISE
+  HYBRID
+  IAAS
+  PAAS
+  DESKTOP
+  MOBILE
+  EMBEDDED
+}
+
+// NODE_VENDOR_CATEGORY_OPTIONS
+enum NodeVendorCategory {
+  CLOUD_PROVIDER
+  SOFTWARE_VENDOR
+  IT_SERVICES
+  PROFESSIONAL_SERVICES
+  FINANCIAL_SERVICES
+  TELECOMMUNICATIONS
+  DATA_PROVIDER
+  SECURITY_PROVIDER
+  INFRASTRUCTURE
+  OUTSOURCING
+  OTHER
+}
+
+// DATA_DICTIONARY node_note (DATA-manualWorkaroundCriticality, RDA_001)
+enum NodeWorkaroundCriticality {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+/// The derived full-text document.
+///
+/// A SEARCH ARTEFACT, NOT CONTENT. It composes name (weight A), description (B), notes (C) and the
+/// working-doc body (D) into one weighted tsvector so ts_rank puts a name match above a passing
+/// mention buried in a body. It lives in its own table because a generated column on Node cannot
+/// reach NodeWorkingDoc.body, and because bolting a search column onto the governed row invites
+/// exactly the confusion this separation prevents.
+///
+/// MAINTAINED BY DATABASE TRIGGERS, NEVER BY APPLICATION CODE: the triggers are created by the
+/// migration that creates this table. An index refreshed by the app is refreshed only on the
+/// paths the app remembers, and a stale search index does not announce itself: it returns plausible
+/// results that are quietly missing rows.
+///
+/// `document` is Unsupported() because Prisma has no tsvector type. Nothing reads it through the
+/// client — it is queried by raw SQL in services/search/candidates.ts, which is the only place that
+/// should ever touch it.
+model NodeSearchDocument {
+  nodeId String @id
+  node   Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  document  Unsupported("tsvector")
+  updatedAt DateTime @default(now())
+
+  // Declared so the GIN index is not invisible drift the next migrate dev offers to drop.
+  @@index([document], type: Gin)
+}

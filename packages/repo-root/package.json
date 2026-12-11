@@ -1,0 +1,15 @@
+{
+  "name": "@neleus/repo-root",
+  "version": "0.1.0",
+  "private": true,
+  "license": "LicenseRef-PolyForm-Internal-Use-1.0.0",
+  "description": "The one way a module finds the NELEUS repo root. Marker-based, fails loud, never guesses.",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs"
+  ]
+}

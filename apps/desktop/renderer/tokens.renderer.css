@@ -1,0 +1,49 @@
+/**
+ * Copyright (c) 2026 Omnitrex
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+ * Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+ */
+/* GENERATED from the design tokens - do not edit by hand. */
+:root {
+  color-scheme: dark;
+  --bg: #0e0f12;
+  --bg-2: #141519;
+  --bg-3: #191b20;
+  --line: #1f2228;
+  --fg: #c9ced6;
+  --muted: #8f959e;
+  --accent: #b6ff3b;
+  --accent-2: #d3d7dd;
+  --ok: #67d6af;
+  --work: #68a5ff;
+  --warn: #f3af43;
+  --warn-subtle: #2e1c00;
+  --danger: #ff726b;
+  --danger-subtle: #381311;
+  --info: #62ceee;
+  --info-subtle: #06252d;
+  --ok-subtle: #07271d;
+  --dorm: #6e7581;
+  --biz: #fea576;
+  --priv: #ff9ac2;
+  --both: #c9acfe;
+  --bg-sunken: #090a0d;
+  --bg-hover: #1f2126;
+  --text-subtle: #858d9a;
+  --border-strong: #6e7581;
+  --accent-hover: #ccff8c;
+  --accent-strong: #b6ff3b;
+  --accent-contrast: #0e0f12;
+  --border-interactive: #6e7581;
+  --focus-ring: #b6ff3b;
+  --surface-inverse: #d3d7dd;
+  --text-on-inverse: #0e0f12;
+  --surface-selected: #25282e;
+  --text-brand: #d3d7dd;
+  --border-control: #2c3038;
+  --accent-pressed: #a0e801;
+  --accent-subtle: #1a2a01;
+  --font: 'Figtree', system-ui, -apple-system, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', monospace;
+  --font-display: 'Quicksand', system-ui, sans-serif;
+}

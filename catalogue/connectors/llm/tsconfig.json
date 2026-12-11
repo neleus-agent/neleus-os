@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Omnitrex
+// SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+// Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["src"]
+}

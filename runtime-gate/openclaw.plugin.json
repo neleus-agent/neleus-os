@@ -1,0 +1,6 @@
+{
+  "id": "neleus-deny-policy",
+  "activation": { "onStartup": true },
+  "enabledByDefault": true,
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+}

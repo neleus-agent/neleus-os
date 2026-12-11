@@ -1,0 +1,84 @@
+{
+  "$comment": [
+    "The model-tier classification: WHY each seat sits at its tier, as data a check can enforce.",
+    "",
+    "This file stores no model. Which model a seat runs on is installation data (the provider key the",
+    "installation holds, and any installation overlay); what this file records is the class of work a seat",
+    "does and whether it needs a model at all. An agent takes the FIRST class whose test it meets, ordered",
+    "most-restrictive first. An installation that pins models adds its own floor and model ladder beside",
+    "this file; the classification and its written `why` are the record a re-tier argues with.",
+    "",
+    "`needsModel` per agent: whether the agent needs a model AT ALL. Every entry must declare it.",
+    "needsModel:false is a REFUSAL, not a downgrade: the brain refuses to run such an agent on a model."
+  ],
+  "version": 3,
+  "classes": {
+    "judgement": {
+      "test": "Would a wrong answer be expensive, binding, or hard to reverse? GRC / legal / tax / security / compliance / finance reasoning; ANY agent that emits citations to law, regulation or standards; architecture, build and review; independent assurance; orchestration; chief/lead seats; and any trust-bearing judgement ABOUT another agent."
+    },
+    "advisory": {
+      "test": "Retrieval, drafting, coordination and analysis that a human (or a judgement-tier agent) reviews before it binds anything. Recommends; does not commit."
+    },
+    "routine": {
+      "test": "Read-only formatting, summarisation and low-stakes personal/lifestyle work. Reversible by construction, no citation surface, no governance authority."
+    }
+  },
+  "agents": {
+    "athena": {
+      "class": "advisory",
+      "why": "drafting and client-facing text review, and, with a mail or calendar connector, inbox triage and the business calendar; sends and calendar writes only what the principal has approved",
+      "needsModel": true
+    },
+    "ava": {
+      "class": "advisory",
+      "why": "high-volume validation and the write gate's mechanics, plus the analytics method-check and report drafting; the governance JUDGEMENT sits with the humans and the two-lock, not with Ava",
+      "escalates": true,
+      "needsModel": true
+    },
+    "bob": {
+      "class": "judgement",
+      "why": "designs and writes the code, owns the design system and the dependency vet — a wrong design or a defect is expensive and reaches production",
+      "needsModel": true
+    },
+    "cato": {
+      "class": "judgement",
+      "why": "independent assurance over every agent including Neleus and Ava — trust-bearing by definition",
+      "needsModel": true
+    },
+    "freya": {
+      "class": "judgement",
+      "why": "maturity and eval calls ABOUT other agents — trust-bearing",
+      "needsModel": true
+    },
+    "hector": {
+      "class": "judgement",
+      "why": "defensive security and run-time SRE — first line; operates the stack through the ops connector where that add-on is installed, and a wrong security or recovery call is the costly kind",
+      "needsModel": true
+    },
+    "hephaestus": {
+      "class": "judgement",
+      "why": "the green-before-merge correctness gate",
+      "needsModel": true
+    },
+    "neleus": {
+      "class": "judgement",
+      "why": "the orchestrator — routes and synthesises everything, and is the top injection target",
+      "needsModel": true
+    },
+    "ziggy": {
+      "class": "judgement",
+      "why": "long-range strategy and the commercial seat (positioning, claims, competitive intel, the closing motion) — decisions the principal acts on",
+      "needsModel": true
+    },
+    "socrates": {
+      "class": "judgement",
+      "why": "Chief Risk Agent — governance judgement plus a fabrication gate on numbers",
+      "needsModel": true
+    },
+    "themis": {
+      "class": "judgement",
+      "why": "compliance across the regulations and frameworks in scope, the AI-Act interpretation, and what each obligation requires be measured — regulatory citation rigour",
+      "needsModel": true
+    }
+  }
+}

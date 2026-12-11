@@ -1,0 +1,74 @@
+# Copyright (c) 2026 Omnitrex
+# SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+# Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+# CI of this repository: the checks the checkout can run on itself, and a real install.
+#
+# All logic lives in tools/selfcheck/run-checks.mjs and tools/setup/neleus-setup.mjs, so the same commands run
+# on your own machine with no hosted runner: `npm run setup -- --check`, then `npm run check`.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Self-checks (typecheck, unit tests, brain tests, connector tests, tool tests, bundle)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false # no job pushes; the token does not stay in .git/config
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+      - name: Dependencies (install, generated database client, connectors, vault views, agent tools)
+        run: npm run setup -- --check --accept-licence
+      - name: Self-checks
+        run: npm run check
+
+  install:
+    name: Install (npm run setup on a fresh database, then again)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      db:
+        image: docker.io/pgvector/pgvector:0.8.2-pg16-trixie@sha256:fce8fb583b92ef8af5150b373a96415d46a8cd38ba09b38efeea17c8b4c7d782
+        env:
+          POSTGRES_USER: neleus
+          POSTGRES_DB: neleus
+          POSTGRES_PASSWORD: ci${{ github.run_id }}x${{ github.run_attempt }}
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=en_US.utf8
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U neleus -d neleus" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      NELEUS_DB_OWNER_PASSWORD: ci${{ github.run_id }}x${{ github.run_attempt }}
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false # no job pushes; the token does not stay in .git/config
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+      - name: npm run setup (fresh install)
+        run: npm run setup -- --no-compose --db-host 127.0.0.1 --db-port 5432 --owner-email owner@example.test --org "CI Install" --accept-licence
+      - name: npm run setup again (changes nothing)
+        run: |
+          npm run setup -- --no-compose --db-host 127.0.0.1 --db-port 5432 --owner-email owner@example.test --org "CI Install" --skip-install --accept-licence | tee rerun.log
+          grep -q "none pending" rerun.log
+          grep -q "password left unchanged" rerun.log

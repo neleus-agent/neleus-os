@@ -1,0 +1,17 @@
+# This file marks the repository root. Do not delete, do not copy elsewhere.
+#
+# @neleus/repo-root walks UP from a module's own location looking for this marker. That is how every
+# module finds the root without encoding its own distance from it as a magic "../.." count.
+#
+# WHY A DEDICATED MARKER AND NOT SOMETHING THAT ALREADY EXISTS:
+#
+#   .git                  absent in a packaged install, a tarball, or a worktree-as-submodule.
+#                         Resolves in dev and fails only in production — the worst possible split.
+#   nearest package.json  every connector and app has one. From catalogue/connectors/<name>/src/ it stops
+#                         at catalogue/connectors/<name>, confidently the WRONG root. A resolver that returns a
+#                         plausible wrong answer is worse than the bug it replaces.
+#
+# This marker has one job and must be present in every install.
+#
+# There must be exactly ONE of these in the tree. the resolver's refusal tests assert that;
+# a second marker is a wrong root waiting to happen.

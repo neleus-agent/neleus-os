@@ -1,0 +1,21 @@
+# Third-party vendored component: xterm.js
+
+This directory contains a vendored copy of xterm.js
+and its fit addon, used for the in-app terminal.
+
+- Component:   xterm.js (@xterm/xterm) and @xterm/addon-fit
+- Version:     6.0.0
+- Upstream:    https://github.com/xtermjs/xterm.js
+- License:     MIT (see ./LICENSE)
+
+Files in this directory:
+- xterm.js     — bundled @xterm/xterm 6.0.0
+- xterm.css    — xterm.js stylesheet (MIT, header retained inline)
+- addon-fit.js — bundled @xterm/addon-fit
+
+The MIT license text and copyright notice for these files are reproduced in
+./LICENSE, as required by the MIT license, and travel with this copy.
+
+No modifications have been made to the upstream source beyond bundling, except that the
+trailing sourceMappingURL comment is removed from xterm.js and addon-fit.js: the source
+maps do not ship.

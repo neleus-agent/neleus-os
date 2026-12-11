@@ -1,0 +1,67 @@
+# Copyright (c) 2026 Omnitrex
+# SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+# Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+# Neleus: never commit secrets, regenerable artefacts or local state.
+
+# secrets and identity
+.env
+.env.*
+# setup templates (placeholders only, no secrets) are tracked
+!**/.env.example
+*.pem
+*.key
+**/secrets/
+**/credentials*
+.mcp.json
+
+# dependencies and build output
+node_modules/
+dist/
+out/
+build/
+release/
+*.asar
+*.vsix
+# the OmniVault island bundle is built by npm run setup (npm run build:omnivault), not committed
+apps/desktop/renderer/omnivault/dist/
+# the schema of installed modules, composed onto the core by npm run setup (tools/setup/extension-schema.mjs)
+apps/api/prisma/composed/
+
+# local runtime state (may contain workspace content)
+sessions/
+audit/
+*.jsonl
+window-state.json
+.neleus/agents/
+.neleus-runtime/
+
+# os and editor
+.DS_Store
+Thumbs.db
+.idea/
+# .vscode/ is not ignored wholesale: an unexpected tasks.json (which can run commands on folder open)
+# should show up in `git status`.
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+# local state: logs, tokens, receipts, data and backups under var/
+/var/
+
+# api runtime state: uploads and the audit-chain anchor file
+apps/api/uploads/
+apps/api/var/
+/uploads/
+# the copies a restore keeps beside the folders it replaces: evidence files and audit-chain anchors
+apps/api/uploads.before-restore-*/
+apps/api/var.before-restore-*/
+/uploads.before-restore-*/
+
+# installed modules and add-ons, licence files and content feeds: your own, never for a public repository
+/modules/
+/addons/
+*.nmod
+*.licence
+*.nfeed

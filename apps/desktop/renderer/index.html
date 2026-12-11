@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Omnitrex
+  SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+  Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self' data:; media-src 'self' blob:;" />
+  <title>Neleus</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css" />
+  <!-- design-system tokens (generated — do not edit) — MUST precede styles.css so it owns :root -->
+  <link rel="stylesheet" href="tokens.renderer.css" />
+  <!-- the interface typefaces: self-hosted OFL woff2 served from renderer/fonts/ (relative ./ paths),
+       so `font-src 'self'` holds — zero CDN. Generated copies — do not edit. -->
+  <link rel="stylesheet" href="fonts/fonts.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- ── custom top bar (frameless): the work menus and the icon controls ──────────────────────
+         Roster: Neleus · ≡ · Chat · Principals · Domains · Insights · More · [spacer] ·
+         👤 · — □ ✕. Words for the work, icons for the machine.
+
+         The words are not all the same KIND of control, and that is the point. Some open a menu;
+         Chat and More have no menu, so they navigate on click. The 👤 icon is a
+         single click-through to your own account; the organisation lives in ≡ ▸ Settings. The ≡ menu
+         has nested groups (Reload / View / Settings) rather than a flat run of rows.
+         Typography does NOT follow that split: all headers stay one set (`.tb-nav .nav-item,
+         .tb-nav .tb-head`), and the header-lighting rules in styles.css cover both kinds, because
+         the bar must never look like nothing is selected.
+         `.nav-item[data-page]` is the one contract showPage() binds to — a menu row, a nested
+         submenu row and a bar-level header are all routed by the same handler. Two Electron-only
+         additions: the ≡ app menu and the — □ ✕ window controls,
+         which a frameless window must draw itself.
+         The whole bar is the OS drag region; every interactive child opts out with -webkit-app-region:no-drag. -->
+    <header id="topbar">
+      <!-- The identity in the bar is the MARK, not the word: the three-pillar icon the Windows
+           taskbar icon draws, in its small cut (each dot lifted clear of its pillar so the gap
+           stays open at this size). So the bar and the taskbar show one mark.
+           Inlined rather than <img src> because it is two-colour by CSS: the pillars are
+           `currentColor` and the dots carry .tb-brand-dot (styles.css gives them the accent).
+           The viewBox is cropped to the stroked ink, so nothing is stretched: height is set and
+           width follows the intrinsic ratio. -->
+      <span class="tb-brand" role="img" aria-label="Neleus" title="Neleus">
+        <svg viewBox="69.5 14.5 101 191" fill="none" stroke="currentColor" stroke-width="21"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M 80 195 V 95"/>
+          <path d="M 120 195 V 75"/>
+          <path d="M 160 195 V 115"/>
+          <path class="tb-brand-dot" d="M 80 45 h 0.01"/>
+          <path class="tb-brand-dot" d="M 120 25 h 0.01"/>
+          <path class="tb-brand-dot" d="M 160 65 h 0.01"/>
+        </svg>
+      </span>
+
+      <!-- ≡ the application menu — THE APP AND THE ORGANISATION. Three named groups + actions
+           rather than a flat run of rows. The rule that decides what
+           belongs here: burger = the app and the organisation; 👤 = you. So Settings ▸ carries the
+           organisation (Organisation) plus the machine-facing
+           settings views, and the person icon carries the person.
+           Submenus: ONE pattern (.submenu > .sub-parent + .menu-pop.submenu-pop), used by all three
+           groups — see styles.css and setupTopbar() in app.js. They open to the RIGHT, and this menu
+           is the leftmost control in the bar, so at the 1024px window floor a submenu's right edge
+           lands near x=420 — off-screen is impossible by construction, not by a measurement.
+           `Restart brain` is deliberately NOT a row here: Settings ▸ Brain is the Brains settings
+           view, which already carries health, defaults AND the restart control. One place, not two.
+           (restartBrain() also has a Ctrl/Cmd+Shift+B chord.) -->
+      <div class="menu tb-appmenu" data-menu="app">
+        <button class="menu-btn" title="Application menu" aria-label="Application menu" aria-haspopup="menu" aria-expanded="false">≡</button>
+        <div class="menu-pop" role="menu" aria-label="Application menu">
+          <div class="submenu" role="none">
+            <button class="sub-parent" role="menuitem" aria-haspopup="menu" aria-expanded="false">Settings<span class="sub-caret" aria-hidden="true">›</span></button>
+            <!-- ordinary `.nav-item[data-page="settings"][data-view=…]` rows — the SAME contract
+                 showPage() binds to; nesting them changes nothing about how they route.
+                 ORDER: Organisation · Domains · API keys · Brain · Licences.
+                 These rows and the `VIEWS` map in settings/settings.js are ONE list said
+                 twice — the map drives the breadcrumb and the page's default (VIEW_NAMES[0] =
+                 company, which loadSettings() also passes) — so they are kept in the same order by
+                 hand and must be changed together. Domains is the read-only Ownership section. -->
+            <div class="menu-pop submenu-pop" role="menu" aria-label="Settings">
+              <button class="nav-item" role="menuitem" data-page="settings" data-group="settings" data-view="company" title="Organisation: the organisation profile this vault belongs to, its representatives and its documents">Organisation</button>
+              <button class="nav-item" role="menuitem" data-page="settings" data-group="settings" data-view="domains" title="Domains: who holds each domain, its owner, secondary and seated agents">Domains</button>
+              <button class="nav-item" role="menuitem" data-page="settings" data-group="settings" data-view="apikeys" title="API keys: the credentials machines use to act on this vault, and their scopes">API keys</button>
+              <button class="nav-item" role="menuitem" data-page="settings" data-group="settings" data-view="brains" title="Brain: brain health, defaults for new chats, and restart">Brain</button>
+              <button class="nav-item" role="menuitem" data-page="settings" data-group="settings" data-view="licences" title="Licences: this installation's Install ID, the licence state of each paid module, and licence import">Licences</button>
+            </div>
+          </div>
+          <div class="submenu" role="none">
+            <button class="sub-parent" role="menuitem" aria-haspopup="menu" aria-expanded="false">View<span class="sub-caret" aria-hidden="true">›</span></button>
+            <div class="menu-pop submenu-pop" role="menu" aria-label="View">
+              <button role="menuitem" data-menuact="resetZoom">Actual size</button>
+              <button role="menuitem" data-menuact="zoomIn">Zoom in</button>
+              <button role="menuitem" data-menuact="zoomOut">Zoom out</button>
+              <button role="menuitem" data-menuact="toggleFullscreen">Full screen</button>
+              <button role="menuitem" data-menuact="toggleDevTools">Developer tools</button>
+            </div>
+          </div>
+          <div class="submenu" role="none">
+            <button class="sub-parent" role="menuitem" aria-haspopup="menu" aria-expanded="false">Reload<span class="sub-caret" aria-hidden="true">›</span></button>
+            <div class="menu-pop submenu-pop" role="menu" aria-label="Reload">
+              <button role="menuitem" data-menuact="reload">Reload</button>
+              <button role="menuitem" data-menuact="forceReload">Force reload</button>
+            </div>
+          </div>
+          <div class="menu-sep" role="separator"></div>
+          <button role="menuitem" data-menuact="about">About Neleus</button>
+          <button role="menuitem" data-action="quit">Quit</button>
+        </div>
+      </div>
+
+      <!-- Page navigation — the work menus. No scroll box here: the headers fit the
+           1024px window floor with room to spare, and an overflow-x scroller would trap every
+           nested .menu-pop. -->
+      <nav id="topnav" class="tb-nav">
+        <div class="tb-nav-items">
+          <!-- Chat — a HEADER THAT NAVIGATES. It has no menu, because nothing would be in one:
+                 · the chat page has ONE view (the file tree lives inside the lane register);
+                 · New chat — the register's own ＋ card is the single affordance for starting a lane
+                   (plus Ctrl+N), so a second one in a menu could only be a duplicate;
+                 · Restart brain — lives in Settings ▸ Brain.
+               It is a plain `.nav-item[data-page]`, routed by exactly the handler every menu row
+               uses. It carries `.tb-head` so the headers stay ONE typographic set, and it
+               lights through `.nav-item.active` instead of through a pop item — see the header-
+               lighting block in styles.css, which covers both kinds. -->
+          <button class="nav-item tb-head" data-page="neleus" title="Chat: the one surface (talk, or !run shell)">Chat</button>
+
+          <div class="menu tb-dd" data-menu="principals">
+            <button class="menu-btn tb-head" title="Principals: the people and the agents" aria-haspopup="menu" aria-expanded="false">Principals</button>
+            <div class="menu-pop" role="menu" aria-label="Principals">
+              <button class="nav-item" data-page="humans" data-group="principals" title="People: the human principals">People</button>
+              <button class="nav-item" data-page="agents" data-group="principals" title="Agents: the roster and each agent's book of work">Agents</button>
+              <!-- Grants lives here, not under Insights: it is the read-only matrix of
+                   who may act, and the who IS the people and the agents. Authority is a fact ABOUT a
+                   principal, not an observation about the estate. -->
+              <button class="nav-item" data-page="grants" data-group="principals" title="Grants: who may act (the read-only two-lock authority matrix)">Grants</button>
+            </div>
+          </div>
+
+          <!-- Domains — a menu header: "All Domains" is the way to the
+               page. Bundles are a FIELD on the domain catalogue — the GRC entry drives the
+               island's 'bundle' nav group (data-nav="bundle:GRC"), scoping the chip bar to the GRC
+               bundle in one click; All Domains carries data-nav="bundle:__all" so landing on Domains
+               always clears any bundle scope. TITLE CASE: "All Domains" is the NAME of a page, so it is set like
+               one. Kept in step with the island's
+               own label (DomainsView.jsx publishes the matching chip title and page heading). An
+               "All domains" <option> in a domain FILTER is deliberately
+               left in sentence case: there it means "no domain filter", not the page. -->
+          <div class="menu tb-dd" data-menu="domains">
+            <button class="menu-btn tb-head" title="Domains: the governed domains (List / Tile / Board)" aria-haspopup="menu" aria-expanded="false">Domains</button>
+            <div class="menu-pop" role="menu" aria-label="Domains">
+              <button class="nav-item" data-page="domains" data-group="domains" data-nav="bundle:__all" title="All Domains: the full governed catalogue">All Domains</button>
+              <button class="nav-item" data-page="domains" data-group="domains" data-nav="bundle:GRC" title="GRC: the 18 governance domains (bundle-scoped)">GRC</button>
+            </div>
+          </div>
+
+          <!-- Insights — entries are peers, kept ALPHABETICAL. -->
+          <div class="menu tb-dd" data-menu="insights">
+            <button class="menu-btn tb-head" title="Insights: state, structure and the record" aria-haspopup="menu" aria-expanded="false">Insights</button>
+            <div class="menu-pop" role="menu" aria-label="Insights">
+              <button class="nav-item" data-page="audit" data-group="insights" title="Audit trail: the estate-wide tamper-evident history">Audit trail</button>
+            </div>
+          </div>
+          <!-- More: one line of text and a button that opens the product website. -->
+          <button class="nav-item tb-head" data-page="more" title="More: where to read about modules and add-ons">More</button>
+        </div>
+      </nav>
+
+      <span class="tb-spacer"></span>
+
+      <div class="tb-right">
+        <!-- 👤 Your account — NO DROPDOWN. The organisation and the person are two subjects, so
+             they are two places: the ORGANISATION is ≡ ▸ Settings ▸ Organisation, and the PERSON is here. The rule
+             is burger = the app and the organisation; person = you.
+             It is a single click-through — an ordinary `.nav-item[data-page]`, the same contract every
+             menu row uses — landing on the Your account PAGE, which carries your profile, the signed-in
+             identity (#who) and Sign out (#logout); see account/account.js paintYourAccount.
+             `account` is its own page id, its own #page-account section and its own module, NOT a
+             view of the Settings page: the heading reads just "Your account", and a
+             crumb without its root would assert a page that does not exist. The heading, the
+             address and this icon all say the same thing, and ≡ ▸ Settings does not list
+             it, because it is not a settings view. -->
+        <button class="nav-item tb-user-btn" data-page="account"
+                title="Your account: your profile, who you are signed in as, and Sign out" aria-label="Your account">
+          <!-- `user` icon from Lucide (https://lucide.dev, ISC licence) — inlined -->
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        </button>
+
+        <div class="win-ctrls">
+          <!-- Drawn, not typed. — □ ✕ are three TEXT characters from three different Unicode
+               blocks (General Punctuation, Geometric Shapes, Dingbats). None exists in the interface
+               typefaces, and a <button> does not inherit font-family, so each would fall back to the UA default
+               and be drawn by whoever happened to design that character, for a different
+               purpose — different ink sizes on different baselines, never a set.
+               So: one 10x10 grid, 1px stroke, currentColor. Same box, same weight, same
+               position, by construction — and no font can change any of it.
+               Both maximize states ship in the markup and are switched by CSS off data-state, which
+               app.js's reflectMax() sets; keeping the swap declarative means JS never builds markup. -->
+          <button id="win-min" class="win-ctrl" title="Minimize" aria-label="Minimize">
+            <svg class="win-glyph" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M.5 5.5h9"/></svg>
+          </button>
+          <button id="win-max" class="win-ctrl" title="Maximize" aria-label="Maximize" data-state="maximize">
+            <svg class="win-glyph" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
+              <rect class="wg-maximize" x=".5" y=".5" width="9" height="9"/>
+              <path class="wg-restore" d="M.5 3.5h6v6h-6zM3.5 3.5V.5h6v6h-3"/>
+            </svg>
+          </button>
+          <button id="win-close" class="win-ctrl close" title="Close" aria-label="Close">
+            <svg class="win-glyph" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M.5.5l9 9m0-9l-9 9"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ── the conditional second bar ───────────────────────────────────────────────────────────
+         Shorter than the top bar and absent unless the active page has something to put in it — an
+         always-present empty strip would just be chrome. `showPage()` reveals exactly one `.subnav-set`,
+         chosen by the page's GROUP (several pages can share one bar: People/Agents are one group),
+         and hides the row entirely when no set matches.
+
+         The sets are declared STATICALLY and only shown/hidden — never rebuilt, so a set's buttons
+         keep whatever listeners were bound to them and a repaint cannot leave a dead button behind.
+
+         `#subnav-island` is the host the OmniVault nav bridge fills (Domains' chips/layers/views).
+         It stays EMPTY until the island publishes: a second-bar button
+         whose target cannot be driven is an inert control, and we do not ship those. -->
+    <div id="subnav" hidden>
+      <!-- ── the pinned left rail ───────────────────────────────────────────────────────────────
+           NAVIGATION, unlike the chevrons at the other end — this rail holds a REAL published item,
+           moved here rather than copied. The Domains chip bar opens with an
+           All chip, and scrolling right would carry it off the bar: the
+           single entry you could lose would be the way back to the unscoped view. So it is pinned.
+           MOVED, NOT DUPLICATED — the point of the whole design. paintIslandSubnav() renders the
+           model's `back` item, plus any group item that declares `pin: true` (DomainsView.jsx puts
+           it on `__all`), into THIS host and then skips it when it fills the scrolling run. So there
+           is one button, holding its own `active` class and its own badge, that simply lives at a
+           fixed address. Painting a second "All" here and leaving the first in the run would give
+           one destination two controls, either of which could light — so it is not done that way.
+           Empty ⇒ hidden, so every page whose bar publishes no anchor (e.g. the drilled
+           Domains bar's own layer chips) shows the row without a rail. Its width comes out of
+           #subnav-scroll's flex basis like any sibling's, so the chevrons' overflow test needs no
+           adjustment for it: unlike the chevron pair, this rail's presence does not depend on
+           whether the row overflows, so it cannot make that test bistable. -->
+      <div class="subnav-pinned" id="subnav-pinned" hidden></div>
+
+      <!-- The row SCROLLS, and THIS box is the thing that scrolls (the top
+           right of the second bar carries `<` `>` chevron arrows, two buttons, so that you
+           can scroll through the domains that are otherwise invisible). `overflow-x: auto` is NOT
+           on #subnav itself, which would leave the bar with no fixed edge to pin anything to: a control
+           placed in a scroll container scrolls away with the very content it exists to move. So the
+           overflow sits one level down on this box and #subnav is a plain flex row —
+           the scrolling run, then the chevrons, which are chrome and never move.
+           The box wraps ALL the sets, not only the island host, because overflow is a fact about the
+           ROW rather than about who filled it. One scroller, one scroll box.
+           Nothing here needs `tabindex="0"`: every child is already a <button>, so Tab reaches an
+           off-screen entry and the browser scrolls it into view by itself — the usual "a scroll
+           container nobody can focus" trap does not apply, and adding a tab stop that lands on no
+           control would be its own defect.
+           And it is safe as a scroll container: `overflow-x: auto`
+           collapses `overflow-y: visible` to `auto` and TRAPS any nested pop-up — the reason the top
+           bar's nav has no scroll box — but the second bar hosts none. Every set holds
+           .sub-item buttons, a .subnav-title span and .subnav-sep rules; nothing here opens. -->
+      <div id="subnav-scroll">
+        <!-- There are NO static sets for the core pages. Chat, Principals, Insights and Settings
+             entries are each one click away in the top-bar menus, so a static row here would only
+             repeat the menu directly above it. The standing-approvals chip (#autoapprove) lives in
+             the chat page itself — it is state bound to the focused pane, not navigation. Which
+             Settings view you are on is said by the page heading, a breadcrumb
+             (settings.js → paintCrumb). PAGE_GROUP maps settings → 'settings' with no set to
+             match: paintSubnav finds nothing and hides the row.
+             Anything the island publishes for a page still paints, because paintIslandSubnav keys
+             on the PAGE, not on a static set. -->
+
+        <div class="subnav-set" data-set="island" id="subnav-island" hidden></div>
+      </div>
+
+      <!-- ── the two chevrons ──────────────────────────────────────────────────────────────────
+           CHROME, NOT NAVIGATION. No `.sub-item` class and no data-page/data-nav/data-view, so
+           reflectSubItems() and the `.sub-item[data-page]` click delegation in app.js cannot see
+           them — the bar can never light one as though it were a place you are.
+           They sit OUTSIDE #subnav-island deliberately. paintIslandSubnav() does
+           `host.textContent = ''` and rebuilds, so a button living in there would be destroyed and
+           re-created (with fresh listeners) on every publish — several times per drill-down, and
+           once per chip click. The trade-off, taken knowingly: out here they are NOT rebuilt with
+           the content they act on, so their state has to be re-derived rather than re-created —
+           after every paint (paintSubnav → reflectSubnavScrollers), on every scroll of the box, and
+           on every resize of the box or of a set inside it. app.js wires all three.
+           ABSENT, not merely dim, when the row already fits: the PAIR is hidden whenever there is
+           nothing off-screen, because two buttons that can never fire are inert controls.
+           Once the row DOES overflow, both stay present and the one at
+           its end goes aria-disabled with a title that says why — at that point "you are already at
+           the start" is real information about a row that genuinely scrolls, and pulling one button
+           out of a live pair would make the other jump sideways under the pointer mid-scroll.
+           `aria-disabled`, never the `disabled` attribute — the same rule .auth-submit carries in
+           styles.css: `disabled` drops focus to <body> the instant a control you are USING goes
+           inactive, which is exactly what clicking ▸ until you reach the end does. app.js guards the
+           handler instead, so the button is genuinely inert for the whole time it says it is.
+           Drawn, not typed, for the reason the — □ ✕ window controls are (see the .win-ctrls comment
+           above): ‹ › ❮ ❯ are text characters that no bundled font cuts, so each would be drawn by
+           whatever the UA fell back to. One 10x10 grid, 1px stroke, currentColor — the same
+           construction as .win-glyph, so the two sets of chrome glyphs are a set by construction. -->
+      <div class="subnav-scrollers" id="subnav-scrollers" hidden>
+        <button class="subnav-scroller" id="subnav-scroll-left" aria-label="Scroll left" title="Scroll the bar left">
+          <svg class="subnav-chev" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M6.5 1.5 3 5l3.5 3.5"/></svg>
+        </button>
+        <button class="subnav-scroller" id="subnav-scroll-right" aria-label="Scroll right" title="Scroll the bar right">
+          <svg class="subnav-chev" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M3.5 1.5 7 5l-3.5 3.5"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- ── the shared per-chat chrome bar ────────────────────────────────────────────────────────
+         ONE second bar for the chat page, instead of a per-pane bar. A GLOBAL chat bar over
+         multiple visible panes could only lie about which pane it acted on. This one
+         is legitimate because it ALWAYS binds to the one VISIBLE lane (the focused pane on the chat
+         page) and prints that lane's name in itself
+         (#lane-title). All wiring + reflection lives in app.js (reflectChatbar) — every control acts
+         on the visible lane, and controls the visible lane cannot back are absent, not disabled.
+         Declared STATICALLY like the #subnav sets: shown/hidden, never rebuilt, so listeners survive.
+         The brain badge is DISPLAY-ONLY — the lane is locked server-side; the model
+         select offers THIS brain's catalogue only (chat-model-select.mjs) and is a REQUEST (the
+         session SSE echoes the truth). -->
+    <div id="chatbar" hidden>
+      <span class="lane-title" id="lane-title">Neleus</span>
+      <!-- The status line: brain starting, online, offline or restarting, and what the last chat action did. -->
+      <span class="lane-sub" id="neleus-sub" role="status"></span>
+      <span class="pill brain-badge" id="lane-brain" title="The brain this chat runs on, locked to the chat server-side after its first turn (flip a fresh chat with its picker, or /brain)" hidden></span>
+      <select id="lane-model" class="lane-model" title="Which model drives this chat (this brain's catalogue only). A request the server can't honour falls back loudly." hidden></select>
+      <span class="cb-spacer"></span>
+      <span class="ctx-meter" id="lane-ctx" title="Context window used" hidden><span class="ctx-text"></span><span class="ctx-bar"><span class="ctx-fill"></span></span><span class="ctx-pct"></span></span>
+      <button id="lane-compact" class="tb-btn warn" title="Recap this thread and start a lean fresh one" hidden>↻ Compact</button>
+      <select id="lane-tier" class="tier-select" title="Autonomy for THIS chat: how much it can do without asking. Hard limits always apply." hidden>
+        <option value="guarded">Guarded</option>
+        <option value="balanced">Balanced</option>
+        <option value="autonomous">Autonomous</option>
+      </select>
+      <button id="lane-build" class="tb-btn build-btn" title="Let agents write files in THIS chat. Each edit still needs your Approve/Deny." hidden>Build</button>
+      <!-- (There is no History button here; /resume in a composer is the
+           gesture that opens that pane's picker.) -->
+      <button id="lane-stop" class="work-stop" title="Interrupt the visible chat's running turn" hidden>⏹ Stop</button>
+    </div>
+
+    <!-- ── workbench: main alone (navigation is the top bar, and the file tree lives INSIDE the
+         chat page's lane register, so there is no
+         second panel competing for the left edge and #workbench is a one-column grid). ── -->
+    <div id="workbench">
+      <!-- The licence notice: a paid module's renewal, grace or read-only notice,
+             the same text the administrators get by e-mail. Filled by paintLicenceBanner() in app.js from
+             GET /api/entitlements; hidden when no module has a notice. Its button is an ordinary settings nav-item.
+           It is a row of #workbench above #main (styles.css), so no page covers it. -->
+      <div id="licence-banner" class="tier-banner" role="status" hidden>
+        <span id="licence-banner-text"></span>
+        <button class="nav-item btn-sm ghost" data-page="settings" data-group="settings" data-view="licences">Open Licences</button>
+      </div>
+      <!-- main view host -->
+      <main id="main">
+        <!-- ── SIGN-IN, as a PAGE and not an overlay ─────────────────────────────────────────────
+             A `position:fixed; inset:0; z-index:9999` overlay would cover the frameless
+             window's own — □ ✕: you could not close the app from the login screen. styles.css
+             says "an unreachable ✕ is not a styling nit"; this is that rule applied.
+
+             The answer is structural, not a z-index tweak. #topbar owns grid-row 1 of #app and this
+             section lives inside #main (grid-row 4), so the window controls cannot be covered BY
+             CONSTRUCTION — there is no stacking context to get wrong, and no bar height to hardcode
+             a third time.
+
+             The three obvious alternatives are all worse: raising the topbar above the overlay makes
+             a dead bar look live; insetting the overlay to `top: 42px` hardcodes the bar height
+             again; and focus-trapping it as a `role="dialog"` + `aria-modal` hides everything outside
+             from assistive tech — which hides the ✕ from a screen-reader user exactly as z-index
+             hides it from a mouse user. Same defect, different input device. Hence: no role=dialog,
+             no aria-modal, no focus trap.
+
+             `active` starts HERE rather than on #page-neleus so the first paint is the sign-in, not a
+             flash of empty chat. app.js's showPage() clears `active` from every .page, so the handoff
+             after sign-in needs no special case. auth.js fills this in. -->
+        <section class="page active" id="page-auth" aria-labelledby="auth-h"></section>
+
+        <!-- NELEUS — home/chat: shared dropdowns + docked editor above one or two concurrent ChatPanes
+             (the panes are built in app.js and injected into #chats). -->
+        <!-- `active` belongs to #page-auth (login is the first paint) — this
+             page must NOT carry it. There is no `data-view`: with the file tree inside
+             the register there is exactly ONE view of the chat page, and a switcher between one
+             thing is chrome. -->
+        <section class="page" id="page-neleus">
+          <!-- (History is per pane, inside .chat-pane, so resume/rename/delete name the chat they act on.) -->
+
+          <!-- standing-approvals chip (in-page:
+               it is state bound to the focused pane, not navigation) -->
+          <span id="autoapprove" class="autoapprove" hidden title="Standing approvals: actions auto-approved without prompting"></span>
+
+          <!-- The lane REGISTER, and the file tree's home. Every chat lane
+               as a status card — title + status glow, brain · chat-key, status label + relative time.
+               Cards render FROM the per-lane status feed (window.__neleusLaneStatus, server truth),
+               never from client spinner inference. Collapsible to 0; the chevron
+               below is the toggle.
+               The register is a SIBLING that sits LEFT of the chat
+               stage, so the file dock spans the chat column only — not across the register.
+
+               #tree lives here too. ONE
+               left panel, showing EITHER the lanes OR the files — so you see just one or the
+               other — switched by `data-panel` and the two-button tablist at the bottom. Order is
+               deliberate: the panel, then ＋ New chat (the only
+               affordance for starting a lane), then the switcher. Opening a file from the tree
+               docks into #editor-dock inside #chat-stage — openFile() does not know where the
+               tree lives. -->
+          <aside id="register" class="register" data-panel="lanes">
+            <div id="register-cards" class="register-cards" role="tabpanel" aria-labelledby="panel-tab-lanes"></div>
+            <div id="tree" class="tree" role="tabpanel" aria-labelledby="panel-tab-files"></div>
+            <button id="register-new" class="register-new" title="Start a new chat lane (Ctrl+N)">＋ New chat</button>
+            <div class="panel-switch" role="tablist" aria-label="Left panel">
+              <button id="panel-tab-lanes" class="panel-tab" role="tab" data-panel="lanes" aria-selected="true" aria-controls="register-cards" title="Lanes: every open chat, with its status">Lanes</button>
+              <button id="panel-tab-files" class="panel-tab" role="tab" data-panel="files" aria-selected="false" aria-controls="tree" title="Files: the workspace file tree. A click opens the file in the dock">Files</button>
+            </div>
+          </aside>
+          <button id="register-chevron" class="register-chevron" title="Toggle the left panel" aria-label="Toggle the left panel">‹</button>
+
+          <!-- ── the chat stage ────────────────────────────────────────────────────────────────
+               The SMALLEST wrapper that lets the file dock sit ABOVE the chat or BESIDE it
+               (left/right): a grid whose template is picked by data-dock-mode and sized by ONE
+               --dock-size custom property, with the draggable #dock-splitter between the two.
+               Everything inside is the chat column's own furniture — the lane register docks LEFT
+               of this stage without touching it. Wiring: renderer/splitter.js. -->
+          <div id="chat-stage" class="chat-stage" data-dock-mode="above">
+            <!-- editor/file dock (hidden until a file opens) — shared across panes; per-VIEW placement -->
+            <div id="editor-dock" class="editor-dock" hidden>
+              <div class="editor-head">
+                <span id="open-path" class="muted">no file open</span>
+                <span class="ed-head-btns">
+                  <!-- dock placement: above the chat, or beside it left/right -->
+                  <span class="dock-modes">
+                    <button id="dock-above" class="btn-sm ghost" data-dockmode="above" title="Dock above the chat">⊤</button>
+                    <button id="dock-left" class="btn-sm ghost" data-dockmode="left" title="Dock beside the chat, on the left">⊢</button>
+                    <button id="dock-right" class="btn-sm ghost" data-dockmode="right" title="Dock beside the chat, on the right">⊣</button>
+                  </span>
+                  <button id="save-btn" class="btn-sm" disabled>Save</button>
+                  <button id="editor-close" class="btn-sm ghost" title="Close the editor">×</button>
+                </span>
+              </div>
+              <div class="editor-pane">
+                <textarea id="editor" class="editor" spellcheck="false"
+                  placeholder="Switch the left panel to Files and pick a file to open it here."></textarea>
+                <!-- image preview viewport — read-only; zoom/pan via renderer/image-viewer.js.
+                     The <img> is fed the fs:readImage data URL (the 15MB refusal applies there). -->
+                <div id="image-viewport" class="image-viewport" hidden>
+                  <img id="editor-image" class="editor-image" alt="" draggable="false" />
+                  <div class="iv-controls">
+                    <button id="iv-zoom-in" title="Zoom in">+</button>
+                    <button id="iv-zoom-out" title="Zoom out">−</button>
+                    <button id="iv-actual" title="Actual size (100%)">1:1</button>
+                    <button id="iv-fit" title="Fit the image to the view">⤢</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- the draggable divider between dock and chat (double-click resets) — inert while the
+                 dock is hidden (the stage collapses to the chat track alone via CSS) -->
+            <div id="dock-splitter" class="dock-splitter" title="Drag to resize the dock, double-click to reset"></div>
+
+            <!-- ChatPanes (built in app.js): ONE per lane, keyed by chatKey, N lanes — only the
+                 focused lane's pane is displayed; the rest stay mounted off-screen so a background
+                 turn always has a real DOM to stream into (there is no grid). -->
+            <div id="chats" class="chats"></div>
+          </div>
+        </section>
+
+        <!-- OMNIVAULT ISLAND PAGES — several pages, ONE React island (window.OmniVault),
+             each mounted lazily by app.js with a locked `view`. -->
+        <section class="page" id="page-humans"></section>
+        <section class="page" id="page-agents"></section>
+        <section class="page" id="page-domains"></section>
+        <section class="page" id="page-grants"></section>
+        <section class="page" id="page-audit"></section>
+        <section class="page" id="page-more"></section>
+
+        <!-- SETTINGS — the rule: nothing here without something behind it. The page is
+             sub-surfaces over APIs that answer today (company profile, domain ownership, API keys with their
+             scope catalogue, brain defaults). Module: renderer/settings/settings.js. -->
+        <section class="page" id="page-settings">
+          <!-- The heading is a BREADCRUMB, filled by settings.js (paintCrumb) on every
+               view switch: Settings › Organisation, Settings › Brain, … Nothing else names the
+               view. ONE real <h1> — the trail is spans inside it, so the page keeps
+               exactly one heading for assistive tech instead of a stack of styled divs. The initial
+               content is the un-suffixed root, so the first paint before the module loads is true
+               rather than a guessed view. -->
+          <header class="page-head">
+            <h1 id="settings-crumb" class="crumb"><span class="crumb-root">Settings</span></h1>
+            <p class="muted" id="settings-crumb-desc">The organisation, its people, and the credentials that let machines act on its behalf.</p>
+          </header>
+          <div id="settings-root" class="gl-page"><div class="gl-empty">Loading…</div></div>
+        </section>
+
+        <!-- YOUR ACCOUNT — a page, not a settings view.
+             The reason is the heading: it reads just "Your account", and a
+             breadcrumb that drops its root while still living inside Settings would be a heading that
+             disagrees with the address. So the address matches the heading.
+             There is NO crumb here — one plain <h1>, because
+             there is no trail to draw. The 👤 icon is its only route, which is the whole point: burger
+             = the app and the organisation, person = you.
+             Module: renderer/account/account.js, the same lazy-import contract as Settings.
+             It carries #who and #logout. -->
+        <section class="page" id="page-account">
+          <header class="page-head">
+            <h1>Your account</h1>
+            <p class="muted">Who you are signed in as, as the system records it.
+              <span class="muted">Read-only: the deterministic facts the vault already holds about you.</span></p>
+          </header>
+          <div id="account-root" class="gl-page"><div class="gl-empty">Loading…</div></div>
+        </section>
+
+        <!-- Transient SYSTEM failure notice — a lane (sidecar) that failed its start preflight.
+             It is the LAST child of #main rather than of any page, on purpose: it is a
+             fact about the app, not about the page you happen to be on, and it must not be
+             reachable only from one place. #main is `position: relative`, so the toast's absolute
+             placement is against the page area. Driven by systemNotice() in app.js. -->
+        <div id="system-toast" class="system-toast" hidden></div>
+      </main>
+    </div>
+
+  </div>
+
+  <script src="vendor/xterm/xterm.js"></script>
+  <script src="vendor/xterm/addon-fit.js"></script>
+  <!-- The vault island (IIFE → window.OmniVault), built by `npm run build:omnivault` from the views present in
+       this tree (the core's, plus those of installed extensions). Setup builds it on a fresh install. -->
+  <script src="omnivault/dist/omnivault.js"></script>
+  <!-- DOMPurify (Apache-2.0 arm of its Apache-2.0/MPL-2.0 dual licence) — sanitizes the markdown
+       renderer's HTML before it reaches a chat bubble. Must load BEFORE app.js: renderBubble()
+       fails CLOSED to plain text if window.DOMPurify is absent, so a missing sanitizer degrades
+       the view instead of injecting unsanitized HTML. -->
+  <script src="vendor/dompurify/purify.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

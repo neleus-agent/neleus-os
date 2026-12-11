@@ -1,0 +1,7 @@
+{
+  "note": "The ONE public contact address of the product. Every public file that names an e-mail address names this one. To change the address, change it here and in every file that still names the old one.",
+  "email": "info@neleus.eu",
+  "securityFallback": "https://discord.gg/2BB6SmE9Gx",
+  "securityFallbackChannel": "#security-reports",
+  "website": "https://neleus.eu"
+}

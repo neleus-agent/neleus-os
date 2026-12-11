@@ -1,0 +1,36 @@
+{
+  "name": "@neleus/mcp-llm",
+  "version": "0.1.0",
+  "description": "MCP server and driving catalogue for model providers: one OpenAI-compatible surface over a local model server or the hosted providers an installation configures. Per-provider sovereignty flags, every provider by default and EU-only when the installation opts in, broker-gated.",
+  "license": "LicenseRef-PolyForm-Internal-Use-1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "mcp-llm": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "test": "vitest run",
+    "lint": "tsc --noEmit",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=22.19 <25"
+  }
+}

@@ -1,0 +1,43 @@
+# Copyright (c) 2026 Omnitrex
+# SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+# Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+# Neleus — the database for a local install (compose runs Postgres only).
+#
+# The API, the brain and the desktop app run on the host's Node. This file only runs the vault database.
+# `npm run setup` (tools/setup/neleus-setup.mjs) writes secrets/db.env and starts this for you; by hand:
+#
+#   podman compose -f ops/db/compose.yaml up -d        (or: docker compose -f ...)
+#
+# The image is pinned by DIGEST. The port binds to
+# 127.0.0.1 only: the vault database is never exposed on a routable interface.
+name: neleus
+
+services:
+  db:
+    image: docker.io/pgvector/pgvector:0.8.2-pg16-trixie@sha256:fce8fb583b92ef8af5150b373a96415d46a8cd38ba09b38efeea17c8b4c7d782
+    container_name: ${NELEUS_DB_CONTAINER:-neleus-db}
+    restart: unless-stopped
+    env_file:
+      - ../../secrets/db.env
+    environment:
+      POSTGRES_USER: neleus
+      # The owner role's own login database, nothing else. Neleus keeps its data in neleus_grc, which setup
+      # creates (tools/setup/neleus-setup.mjs APP_DB); this one stays empty.
+      POSTGRES_DB: neleus
+      # --auth-host: TCP connections, the loopback ones included, use SCRAM (SHA-256) and never trust, so the
+      # SCRAM-only client is never met with trust (some rootless Podman setups deliver host connections as 127.0.0.1
+      # inside the container). The local socket stays trust: backup and setup run pg_dump and psql there through
+      # podman/docker exec, which only this machine's container engine can reach. Applies to a NEW database only.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=en_US.utf8 --auth-host=scram-sha-256"
+    ports:
+      - "127.0.0.1:${NELEUS_DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neleus -d neleus"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:

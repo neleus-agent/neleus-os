@@ -1,0 +1,26 @@
+# Neleus Runtime vendoring pin
+UPSTREAM=openclaw
+UPSTREAM_PIN_VERSION=v2026.6.11
+UPSTREAM_PIN_COMMIT=e085fa1a3ffd32d0ea6917e1e6fb4ecbffbb77d2
+NELEUS_SNAPSHOT_BRANCH=downstream
+DOWNSTREAM_CHANGES=vendor/DOWNSTREAM.md
+VENDOR_METHOD=git-archive-copy-and-commit
+VENDOR_REASON=subtree-rejected-shallow-source
+
+# The vendored tree is the snapshot. Every file in it that differs from UPSTREAM_PIN_COMMIT, and every
+# upstream file that does not ship, is listed in DOWNSTREAM_CHANGES, generated at release from this pin.
+
+# Re-vendor a future pin (a maintainer task: <SOURCE_FORK> is the maintainers' own checkout of the downstream
+# fork, which is not published; a release ships only the snapshot below):
+#   1. In <SOURCE_FORK>, move to the new upstream pin, land the
+#      neleus-* work and commit a snapshot.
+#   2. rm -rf vendor/openclaw-runtime && mkdir -p vendor/openclaw-runtime
+#   3. git -C <SOURCE_FORK> archive <snapshot-ref> | tar -x -C vendor/openclaw-runtime
+#   3b. Strip upstream agent-instruction files (third-party text that would
+#       auto-load into our agents' context; test fixtures under tests/fixtures/ are exempt):
+#         find vendor/openclaw-runtime \( -name CLAUDE.md -o -name AGENTS.md -o -name GEMINI.md \) \
+#           -not -path '*/tests/fixtures/*' -delete
+#       Re-run the same find without -delete: it must list nothing. Upstream's .agents/ directory and its skills/
+#       tree stay in the snapshot but are not part of a release, and neither is any agent-instruction file or
+#       directory (.agents/, .claude/, .codex/, .cursor/).
+#   4. Update this PIN + vendor/README.md, then rebuild the runtime: npm run runtime:install && npm run runtime:build

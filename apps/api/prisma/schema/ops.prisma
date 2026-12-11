@@ -1,0 +1,469 @@
+// Copyright (c) 2026 Omnitrex
+// SPDX-License-Identifier: LicenseRef-PolyForm-Internal-Use-1.0.0
+// Licensed under the PolyForm Internal Use License 1.0.0; see LICENSE.md
+// ============================================================================
+// Neleus — ops / agent-registry models
+// ============================================================================
+// The agent-registry models, in the unified
+// sidecar schema. The single `generator` + `datasource` for the whole schema
+// folder live in grc.prisma — do NOT add a second block here.
+//
+// There is no separate Node/NodeLink model here. The real GRC `Node` in grc.prisma is the single
+// source; `Agent.grcNodes @relation("AgentGrc")` points at it (cross-file ops->grc
+// relation, resolved within the shared schema folder). The matching back-relation
+// `Node.agents` is declared on the Node model in grc.prisma.
+// ============================================================================
+
+// The fixed floors. "Floor" is ONE concept: the bulk-grantable group of
+// domains AND the agent security wall. Every DomainDefinition sits on exactly one floor; an Agent holds
+// a SET (Agent.floors) and is admitted to a domain only when the domain's floor is in that set.
+//
+// LOAD-BEARING. permissionService.agentAdmittedToFloor() clamps Lock B to NONE when an agent acts
+// outside its floors. It is a CLAMP: it can only
+// ever narrow a role, never widen one, which is why it composes with a grant instead of competing
+// with it. Admin-defined floors are a later version; for now the set is fixed here.
+enum Floor {
+  GRC
+  PERSONAL
+}
+
+// OmniVault: an agent's discoverability. Affects visibility only, NEVER
+// authority — a UserAgentGrant is still required to use a GROUP agent. Deny-by-default.
+enum AgentVisibility {
+  PRIVATE // owner-only; invisible to others until an explicit grant
+  GROUP // discoverable within the tenant, but still requires a grant to use
+}
+
+// Agents-as-principals: the honest agent lifecycle. Each state has a
+// hard ENTRY GATE. Two states beyond the obvious five keep it honest: `needs_rework`
+// (a sub-threshold/failed run lands here — it can NEVER silently revert to in_progress and vanish) and
+// the passed≠live split (`passed` = Freya recommends enable; `live` = the human-authorised enabled+reviewed
+// flip). Booleans map: reviewed=true ⇒ ≥passed, enabled=true ⇒ live.
+enum AgentLifecycle {
+  planned // on the roster; name+dept assigned; no spec built
+  in_progress // scope+boundary drafted overlap-clean; persona/KB being authored (enabled:false)
+  ready_for_eval // all nine structural checks recorded AND rubric+scenarios vetted; capability run held (batch cohort)
+  needs_rework // a recorded run scored < threshold / zero in a must-not-zero group / a structural check failed
+  passed // scorecard ≥ threshold, cross-graded, structural checks clean → recommended for enable (not yet production)
+  live // enabled:true AND reviewed:true after a pass — the only "in production" state
+  retired // deliberately decommissioned/superseded (enabled:false + a retirement reason)
+}
+
+// Pointer kind for the on-disk KB index (AgentKnowledge). Disk stays the source of truth; the DB indexes it.
+enum AgentKnowledgeKind {
+  persona // agents/<name>.md
+  skill // agents/knowledge/<name>/*.md SKILL docs
+  document // an emitted artifact/spec pointer
+}
+
+// ---------------------------------------------------------------------------
+// Agent registry — the org chart as data (the .md files hold behaviour text).
+// ---------------------------------------------------------------------------
+model Department {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  scope     String?
+  agents    Agent[]
+  createdAt DateTime @default(now())
+}
+
+model Agent {
+  id           String        @id @default(cuid())
+  name         String        @unique
+  title        String?
+  nicknames    String[]      @default([])
+  scope        String?
+  boundary     String?
+  floors       Floor[]       @default([]) // the floor set; empty = admitted nowhere (fail closed)
+  connectors   String[]      @default([])
+  rbacRead     String?
+  rbacWrite    String?
+  rbacPrivate  String?
+  model        String?
+  enabled      Boolean       @default(false)
+  // The main orchestrator agent, whose role is its acting human's role, computed at
+  // check time and never stored as grant rows. Exactly one per Group (partial unique index
+  // "Agent_one_main_per_group", SQL only) and only on a grouped agent (CHECK). Identity comes from this
+  // flag, NEVER from the name. The floor wall still applies to it. No route writes it.
+  isMainAgent  Boolean       @default(false)
+  reviewed     Boolean       @default(false)
+  councilSeat  Boolean       @default(false) // one of the board seats; seeded from frontmatter `council_seat` — the machine-readable lead flag
+  personaPath  String? // agents/<name>.md — where the behaviour text lives
+  skills       String[]      @default([]) // capabilities (seeded from frontmatter `skills`)
+  documents    Document[] // artifacts/specs the agent owns (empty until agents emit them)
+  grcNodes     Node[]        @relation("AgentGrc") // real GRC Node (grc.prisma)
+  department   Department    @relation(fields: [departmentId], references: [id])
+  departmentId String
+
+  // ── DEPARTMENT UNIFICATION ─────────────────────────────────────────────────
+  // ONE shared department identity per function, holding BOTH principal kinds (humans + agents) —
+  // NOT two parallel orgs ("agent leads, human decides, always"). This mirrors
+  // User.departmentNodeId EXACTLY: a SOFT FK — a bare String? column + index, with NO DB FK
+  // constraint and NO Prisma relation object (User.departmentNodeId is itself relation-less, see
+  // grc.prisma) — so ONE query layer resolves the department for either principal kind.
+  // Points at an ORG-domain, DEPT-layer Node in the SAME tenant (group) as the agent.
+  // Additive + transitional: the flat `Department`/`departmentId` above is DEPRECATED but KEPT
+  // (surgical + reversible — no big-bang drop). Null until the tenant's own ORG/DEPT nodes exist
+  // and the agent is pointed at one.
+  departmentNodeId String? // soft FK → ORG/DEPT Node.id (mirrors User.departmentNodeId)
+
+  // ── OmniVault two-lock additions ─────────────────────────────────────────────────────
+  // Tenant scoping (the literal "another department" clause): a mandatory predicate in can().
+  groupId           String?
+  group             Group?                  @relation("GroupAgents", fields: [groupId], references: [id])
+  // The always-human governor. Autonomous runs act AS this user.
+  humanOwnerId      String?
+  humanOwner        User?                   @relation("AgentHumanOwner", fields: [humanOwnerId], references: [id])
+  visibility        AgentVisibility         @default(PRIVATE) // discoverability only
+  // Sensitivity ceiling — mirrors User.maxClearanceTier for the field-level intersection.
+  maxClearanceTier  NodeSensitivityTier     @default(MEDIUM)
+  // Lock B: the agent's own per-domain scope. Deprecates the coarse rbac* strings above.
+  domainPermissions AgentDomainPermission[]
+  // The sharing workflow — who may use this agent, deny-by-default.
+  userGrants        UserAgentGrant[]
+  // Short-lived autonomous-run authority: a minted delegation binds this agent to a responsible
+  // human for a bounded window; the gate evaluates MIN(responsibleHuman, agent) against it.
+  delegations       AgentDelegation[]
+  // Nodes this agent is the working AGENTIC_PRIMARY on (owner stays human).
+  assignedNodes     Node[]                  @relation("NodeAgentAssignee")
+  // Nodes this agent is the AGENTIC_SECONDARY (backup) on (still never owner).
+  secondaryNodes    Node[]                  @relation("NodeAgentSecondary")
+  // Node audit rows this agent authored (dual-principal provenance).
+  authoredAuditLogs NodeAuditLog[]          @relation("NodeAuditLogAgent")
+
+  // ── Agents-as-principals: lifecycle + book-of-work (additive; the vault is the golden source) ──────
+  // The honest 7-state lifecycle. Decision-written (a governed tool / human), NOT clobbered by re-seed
+  // (seed sets it only when null/planned, never downgrades). Orthogonal to enabled/reviewed booleans.
+  status          AgentLifecycle        @default(planned)
+  // Pointer-index of the agent's on-disk KB (persona + SKILL docs + emitted documents). sha256 = drift
+  // detector; content stays on disk. Written by seed-agents.ts (single writer for this fact).
+  knowledge       AgentKnowledge[]
+  // Every capability-eval run — pass OR fail — the queryable "book of work". Written by the evaluation tooling an installation adds; the core reads it.
+  evalRuns        AgentEvalRun[]
+  // Append-only, immutable status-transition log (the lifecycle timeline; two-lock on gated transitions).
+  lifecycleEvents AgentLifecycleEvent[]
+  // knowledge, registry fields or grants is a new version that supersedes the last, never an overwrite.
+  specVersions    AgentSpecVersion[]
+
+  // ── Domain-scoped 2×2 governance seats (grc.prisma DomainPrincipal) ─────────────────────────────────
+  // The domains this agent is the AGENTIC_PRIMARY (working chief) / AGENTIC_SECONDARY (backup) on. Owner
+  // stays human. "primary ∈ the Council chiefs" + "secondary ∈ the primary's direct reports" are enforced
+  // in DomainPrincipalService (role/data facts, not schema).
+  primaryDomainPrincipals   DomainPrincipal[] @relation("DomainPrincipalAgenticPrimary")
+  secondaryDomainPrincipals DomainPrincipal[] @relation("DomainPrincipalAgenticSecondary")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([groupId])
+  @@index([humanOwnerId])
+  @@index([status])
+  @@index([departmentNodeId])
+}
+
+// ── Floor stewards ───────────────────────────────────────────
+// A human the OWNER or an ADMIN has delegated to edit SUBAGENT grants on one floor, in one tenant.
+// Grant-edit authority only: a stewardship confers no domain role and no Lock A access of its own.
+model FloorSteward {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation("UserFloorStewardships", fields: [userId], references: [id], onDelete: Cascade)
+  floor        Floor
+  groupId      String
+  group        Group    @relation("GroupFloorStewards", fields: [groupId], references: [id], onDelete: Cascade)
+  assignedById String? // the OWNER or ADMIN who delegated it
+  createdAt    DateTime @default(now())
+
+  @@unique([userId, floor, groupId])
+  @@index([groupId, floor])
+}
+
+// ── OmniVault: the second lock (Lock B) — the agent's per-domain scope ────────────────
+// A carbon copy of grc.prisma UserDomainPermission so ONE query layer serves both principals.
+// role defaults NONE (deny-by-default); reuses the DomainRole enum (NONE < VIEWER < EDITOR).
+model AgentDomainPermission {
+  id          String     @id @default(cuid())
+  agentId     String
+  agent       Agent      @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  domainCode  String // "ORG", "PROC", "ASST", "VNDR", etc.
+  role        DomainRole @default(NONE)
+  // Tenant axis IN THE KEY: a grant confers authority in exactly one
+  // tenant, so per-tenant agent authority is expressible and an estate grant can never answer for a
+  // client tenant. Required, and part of the unique key.
+  groupId     String
+  group       Group      @relation("GroupAgentDomainPerms", fields: [groupId], references: [id], onDelete: Cascade)
+  grantedById String? // who set this scope (owner or ADMIN)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  // Floor-grant provenance, as on UserDomainPermission.
+  viaFloor     Floor?
+  viaFloorRole DomainRole?
+
+  @@unique([agentId, domainCode, groupId])
+  @@index([agentId])
+  @@index([groupId])
+  @@index([domainCode])
+}
+
+// ── OmniVault: the sharing workflow (Lock 1 — "can this human use this agent at all?") ─
+// No active row (revokedAt IS NULL) ⇒ the agent is invisible/unusable to the human.
+// Grantable only by the agent's humanOwner or an ADMIN, and only for domains the agent holds.
+model UserAgentGrant {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation("UserAgentGrants", fields: [userId], references: [id], onDelete: Cascade)
+  agentId     String
+  agent       Agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  groupId     String?
+  group       Group?    @relation("GroupUserAgentGrants", fields: [groupId], references: [id], onDelete: Cascade)
+  grantedById String? // MAKER (SoD: cannot be the sole approver on high-tier grants)
+  canReshare  Boolean   @default(false) // owner may delegate granting
+  createdAt   DateTime  @default(now())
+  revokedAt   DateTime? // active = null; revocation is a soft set, never a delete
+
+  // Maker/checker (SoD — ISO A.5.3). A "high-tier" grant (to a HIGH-clearance agent) is created
+  // with approvalRequired=true and stays INACTIVE until a DIFFERENT admin approves it (CHECKER ≠ maker).
+  // Low-tier grants have approvalRequired=false and are active on creation. A grant counts as active iff
+  // revokedAt IS NULL AND (NOT approvalRequired OR approvedAt IS NOT NULL).
+  approvalRequired Boolean   @default(false)
+  approvedById     String? // the checker (must differ from grantedById)
+  approvedAt       DateTime?
+
+  @@unique([userId, agentId])
+  @@index([userId])
+  @@index([agentId])
+  @@index([groupId])
+}
+
+// ── OmniVault: autonomous-agent authority — the short-lived delegation token ───────────
+// An autonomous run (no human in the loop) must still act AS a bound, accountable human so the gate
+// can compute MIN(responsibleHuman, agent). A delegation is minted by an authorised human (the agent's
+// owner / an ADMIN / a re-sharer), binds the agent to a responsible user for a BOUNDED window, and is
+// revocable. The raw token is returned once; only its sha256 hash is stored. userId/groupId are scalars
+// (short-lived, self-expiring rows — no FK back-refs on the core User/Group models).
+model AgentDelegation {
+  id          String    @id @default(cuid())
+  agentId     String
+  agent       Agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  userId      String // the bound responsible human (accountable principal; MIN's human side)
+  groupId     String // tenant — must match the agent's group (the "another department" clause)
+  tokenHash   String    @unique // sha256(raw token); the raw token is shown once at mint, never stored
+  expiresAt   DateTime // short TTL — the delegation self-expires (deny-by-default after)
+  reason      String?
+  createdById String // the human who minted it (owner / ADMIN / re-sharer)
+  revokedAt   DateTime? // soft revoke — an active delegation has revokedAt IS NULL AND expiresAt > now
+  lastUsedAt  DateTime?
+  useCount    Int       @default(0)
+  createdAt   DateTime  @default(now())
+
+  @@index([agentId])
+  @@index([userId])
+  @@index([groupId])
+}
+
+// Documents an agent owns — specs, references, outputs. Populated as agents emit structured artifacts.
+model Document {
+  id        String   @id @default(cuid())
+  title     String
+  kind      String? // spec | reference | output | note
+  ref       String? // a workspace path or URL
+  agent     Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  agentId   String
+  createdAt DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Agents-as-principals: the book-of-work tables (additive; the vault is the golden source of truth
+// for agents). Agents are PRINCIPALS, never nodes — these hang directly off the Agent registry.
+// ---------------------------------------------------------------------------
+
+// One row per capability-eval RUN — pass OR fail (supersede-don't-delete: a failed run is NEVER removed).
+// Mirrors the header of a run's scorecard.json. POINTER, not copy: the answer/grade prose
+// stays on disk; the DB indexes it (artifactPath + scorecardSha). Written ONLY by the evaluation tooling.
+model AgentEvalRun {
+  id      String @id @default(cuid())
+  agent   Agent  @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  agentId String
+  runId   String // the run's name as the eval harness writes it (natural key with agentId)
+  ranAt   DateTime
+
+  // scorecard.json threshold header
+  thresholdMin Int?
+  thresholdMax Int?
+  noZeroGroups Boolean @default(true)
+
+  // outcome
+  totalScore Int
+  maxScore   Int     @default(30)
+  passed     Boolean
+  verdict    String?
+
+  // Segregation of duties: the grader is ATTESTED and MUST differ from the gradee (enforced by the evaluation tooling that writes the row).
+  gradedBy            String? // grader identity (e.g. "cato") — never the gradee
+  crossGradeModel     String? // e.g. "mistral"
+  crossGradeMeanDelta Float? // mean |Δ| between primary + cross grader (grader-confidence signal)
+  crossGradeAgreement String? // e.g. "5/5"
+
+  // pointer-not-copy — disk stays the artifact source
+  artifactPath String // where the eval harness wrote the run's artifacts
+  scorecardSha String? // integrity: detects a mutated scorecard on disk
+
+  // supersede-don't-delete: the later run that supersedes this one (the "climb" stays visible)
+  supersededById String?
+
+  results   AgentEvalResult[]
+  createdAt DateTime          @default(now())
+
+  @@unique([agentId, runId])
+  @@index([agentId])
+  @@index([passed])
+}
+
+// Per-question lens breakdown of a run — lets the frontend show the lens grid without re-reading disk.
+model AgentEvalResult {
+  id         String       @id @default(cuid())
+  evalRun    AgentEvalRun @relation(fields: [evalRunId], references: [id], onDelete: Cascade)
+  evalRunId  String
+  questionId String
+  lens       String?
+  total      Int
+  pass       Boolean
+  verdict    String?
+
+  @@index([evalRunId])
+}
+
+// Pointer-INDEX of the agent's on-disk KB (persona + SKILL docs + emitted documents). Disk is the source
+// of truth; this table is an index only — content is never copied. sha256 is the drift detector: disk sha
+// ≠ DB sha ⇒ the index is stale and a re-sync must run. Written ONLY by seed-agents.ts.
+model AgentKnowledge {
+  id       String             @id @default(cuid())
+  agent    Agent              @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  agentId  String
+  kind     AgentKnowledgeKind
+  path     String // repo-relative path on disk
+  sha256   String // fork detector
+  bytes    Int?
+  syncedAt DateTime           @default(now())
+
+  @@unique([agentId, path])
+  @@index([agentId])
+}
+
+// Append-only, IMMUTABLE lifecycle-transition log (the book-of-work timeline). Every status change emits
+// one row (transitions must be audit-trailed). The GATED transitions (→ live, → retired)
+// are the two-lock — they require BOTH `recommendedBy` (lock 1, e.g. Freya) AND `authorizedByUserId`
+// (lock 2, a human), DISTINCT principals; enforced structurally in the lifecycle service, not by convention.
+// userId is a scalar (log row, no FK back-ref on the core User model — same pattern as AgentDelegation).
+model AgentLifecycleEvent {
+  id                 String          @id @default(cuid())
+  agent              Agent           @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  agentId            String
+  fromStatus         AgentLifecycle?
+  toStatus           AgentLifecycle
+  recommendedBy      String? // lock 1 — who recommended the transition (e.g. "freya")
+  authorizedByUserId String? // lock 2 — the human who authorised (scalar; SoD: must differ from recommendedBy)
+  reason             String?
+  at                 DateTime        @default(now())
+  createdAt          DateTime        @default(now())
+
+  @@index([agentId])
+}
+
+// Append-only, IMMUTABLE agent spec history ("specs are versioned
+// immutably, superseded, never overwritten"). The Agent
+// row stays the CURRENT-state cache that seed-agents.ts upserts; this table is the history it never
+// had. A row is written only when something actually changed (persona bytes, the knowledge manifest,
+// the registry fields, or the Lock B grants), so re-seeding an unchanged roster writes nothing.
+// `provenance` records where absorbed content came from (agent consolidation: source agent, source
+// path, source sha256), so a merged persona can read as one whole while the trail stays complete.
+// Chained per agent (prevHash/entryHash over a DB-assigned seq, services/auditChain.ts), and in the
+// append-only clamp: neleus_app may INSERT and SELECT, never UPDATE or DELETE. onDelete: Restrict —
+// an agent with history is retired, never deleted.
+model AgentSpecVersion {
+  id              String   @id @default(cuid())
+  agent           Agent    @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  agentId         String
+  version         Int // 1, 2, 3 ... per agent; the highest is the current spec
+  personaPath     String?
+  personaSha256   String? // sha256 of the persona file's exact bytes
+  knowledgeSha256 String // sha256 over the sorted "path<TAB>sha256" manifest of the agent's knowledge
+  knowledgeFiles  Int
+  specSha256      String // sha256 over the canonical registry-field snapshot below
+  spec            Json // registry fields as seeded (title, scope, boundary, floors, model, ...)
+  grantsSha256    String
+  grants          Json // Lock B snapshot: [{ domainCode, role, groupId }] sorted
+  reason          String
+  provenance      Json? // [{ fromAgent, fromPath, fromSha256, toPath }] for absorbed content
+  actor           String // who recorded it (seed:agents run, a user id, a tool)
+  createdAt       DateTime @default(now())
+
+  // Tamper-evidence hash-chain, per agent. See auditChain.ts.
+  prevHash  String?
+  entryHash String?
+  seq       Int     @default(autoincrement())
+
+  @@unique([agentId, version])
+  @@index([agentId, seq])
+}
+
+// ---------------------------------------------------------------------------
+// Supplier registry.
+// Makes "which supplier / which account / which model" DATA the connectors resolve at
+// call time, instead of a hard-wired env key + a hand-maintained code const. Shape mirrors the
+// Agent registry above (cuid ids, timestamps). API keys at rest live in `keyEncrypted` as
+// the AES-256-GCM envelope produced by src/services/encryptionService.ts — never plaintext.
+// The process/gate topology (one stdio child per connector, broker approval-on-cost,
+// TOOLS_FOR grant) is untouched; this is purely a config layer.
+// ---------------------------------------------------------------------------
+
+// GLOSSARY: a **Supplier** is an external company a capability is bought from, reached through a
+// connector. A Supplier holds one or more **Accounts** (identity/key) and offers one or more
+// **Models**. "Provider" is not used for this concept.
+
+// A supplier's data-exposure label, declared when the supplier is created: non-EU suppliers carry
+// `extended`, sovereign ones `all`. It describes the supplier, not a product edition: there is one
+// product. The registry records it; it does not block a model from resolving.
+enum Edition {
+  extended // label: non-EU supplier
+  all // label: sovereign supplier
+}
+
+// AI vs non-AI supplier — the registry lists AI models apart from non-AI integrations.
+enum SupplierKind {
+  ai
+  non_ai
+}
+
+model Supplier {
+  id            String            @id @default(cuid())
+  name          String // human label, e.g. the company's name
+  slug          String            @unique // stable id used by resolve + the connector, e.g. "mistral"
+  kind          SupplierKind      @default(ai) // AI vs non-AI
+  connectorSlug String? // connectors/<slug> dir + brain server key; null until a connector exists
+  sovereignty   String? // provenance note: "US" | "UK" | "EU" (informational, like the exposure label)
+  edition       Edition           @default(extended)
+  enabled       Boolean           @default(false)
+  homepage      String?
+  notes         String?
+  accounts      SupplierAccount[]
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+}
+
+// Multiple keys/accounts per supplier — this is what turns "which account"
+// into selectable DATA. `keyEncrypted` is the
+// EncryptedData envelope (Json) or null when not yet keyed.
+model SupplierAccount {
+  id           String   @id @default(cuid())
+  supplier     Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  supplierId   String
+  label        String // e.g. "personal (private)"
+  keyEncrypted Json? // encryptionService envelope; masked in the UI, decrypted only by resolve
+  enabled      Boolean  @default(true)
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([supplierId, label])
+}
