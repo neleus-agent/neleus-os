@@ -234,8 +234,8 @@ We list these so you can judge the preview for yourself.
   opens it. Chat records are files in the installation folder, which that account can read. Give each person
   their own operating-system account if they must not be able to act as each other.
 - Some lists are visible to every member of the organisation, whatever their organisation unit: the audit
-  and graph views, proposals, delegations, the user list (including phone numbers and domain permissions)
-  and the company's documents and legal-representative contacts.
+  trail and the record graph (which record links to which), proposals, delegations, the user list (including
+  phone numbers and domain permissions) and the company's documents and legal-representative contacts.
 - The next points are defects we know of in this preview. Each needs a signed-in member or the holder of an
   API key; none can be used from outside the installation. They are planned to be fixed in the next release.
   - The settings of a domain (its layers, fields and statuses, and whether its records come from an outside

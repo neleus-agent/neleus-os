@@ -3,6 +3,30 @@
 All notable changes to neleus-os are recorded here. Versions follow semantic versioning; while the version is
 0.x, any release may change behaviour.
 
+## 0.0.1 (developer preview, security update)
+
+### Dependencies
+
+- Updated to versions that carry the fixes for the known advisories in the dependencies of 0.0.0. In the
+  server: nodemailer 10. In the four core connectors: zod 4. In the development tools: vitest 4 (which no
+  longer uses tinypool), tsup 9 and esbuild 0.28, with the smaller updates these bring.
+- After the update `npm audit` reports no critical and no high advisory for any lockfile in this release.
+  It still reports one moderate advisory in glob, reached only through a development tool of the server
+  (the file watcher used by `npm run dev`); no fixed version of that tool exists yet.
+- No change to the database schema, the agents, or the behaviour of the app.
+
+### Checks
+
+- Every release is now checked for known dependency advisories before it is published: a critical or high
+  advisory in a lockfile the release carries stops it.
+- A check refuses a raw control character in a source file. One such character had disabled the test that
+  keeps `innerHTML` out of the sign-in script; the test works again and the script passes it.
+
+### Documentation
+
+- SECURITY.md names the audit trail and the record graph among the lists every member can see. It named a
+  graph view, which this release does not have.
+
 ## 0.0.0 (developer preview)
 
 ### Scope

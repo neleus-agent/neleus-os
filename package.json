@@ -1,7 +1,7 @@
 {
   "name": "@neleus/os",
   "productName": "neleus",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "license": "LicenseRef-PolyForm-Internal-Use-1.0.0",
   "description": "Neleus: a governed multi-agent operating system (one desktop app: chat and vault)",
@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "electron": "^45.5.0",
-    "esbuild": "^0.24.2",
+    "esbuild": "^0.28.2",
     "react": "^19.2.3",
     "react-dom": "^19.2.3"
   }
